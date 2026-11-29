@@ -167,7 +167,9 @@ func TestWebLoginSessionFlowAndProtection(t *testing.T) {
 		{"/login", "text/html"},
 		{"/login.css", "text/css"},
 		{"/login.js", "text/javascript"},
-		{"/login-bg.webp", "image/webp"},
+		{"/theme.js", "text/javascript"},
+		{"/bg-day.webp", "image/webp"},
+		{"/bg-night.webp", "image/webp"},
 		{"/icons.svg", "image/svg+xml"},
 	} {
 		r = httptest.NewRequest("GET", "http://127.0.0.1:8080"+check.path, nil)

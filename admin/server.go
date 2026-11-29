@@ -52,7 +52,7 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 		return nil, errors.New("非本机管理地址必须设置 ZBProxy.json 的 Web.Password 或环境变量 ZBPROXY_ADMIN_PASSWORD")
 	}
 	static := make(map[string]asset)
-	for _, name := range []string{"index.html", "app.css", "app.js", "network.js", "monitor.js", "icons.svg", "login.html", "login.css", "login.js", "login-bg.webp"} {
+	for _, name := range []string{"index.html", "app.css", "app.js", "network.js", "monitor.js", "icons.svg", "theme.js", "login.html", "login.css", "login.js", "bg-day.webp", "bg-night.webp"} {
 		body, err := assets.ReadFile("static/" + name)
 		if err != nil {
 			return nil, err
@@ -63,7 +63,9 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 	publicAssets := map[string]bool{
 		"/login.css":     true,
 		"/login.js":      true,
-		"/login-bg.webp": true,
+		"/theme.js":      true,
+		"/bg-day.webp":   true,
+		"/bg-night.webp": true,
 		"/icons.svg":     true,
 	}
 	auth := newAuthManager(username, password)

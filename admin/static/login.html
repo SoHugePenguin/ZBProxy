@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>登录 · ZBProxy 控制台</title>
   <link rel="icon" href="data:,">
-  <link rel="preload" as="image" href="/login-bg.webp" type="image/webp">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/login.css">
   <script src="/login.js" defer></script>
 </head>
 <body>
   <div class="backdrop" aria-hidden="true">
-    <img class="backdrop-image" src="/login-bg.webp" alt="" width="1376" height="768" decoding="sync" fetchpriority="high">
+    <img class="backdrop-image backdrop-day" src="/bg-day.webp" alt="" width="1376" height="768" decoding="sync" fetchpriority="high">
+    <img class="backdrop-image backdrop-night" src="/bg-night.webp" alt="" width="1376" height="768" decoding="sync" fetchpriority="high">
     <div class="backdrop-glow"></div>
     <div class="backdrop-scrim"></div>
     <div class="fireflies">
@@ -31,13 +32,27 @@
     </div>
   </div>
 
+  <div class="login-topbar">
+    <div class="theme-switch" role="group" aria-label="界面主题">
+      <button type="button" data-theme-choice="light" aria-pressed="false" title="白昼光影模式">
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#sun"/></svg>
+        <span>白昼</span>
+      </button>
+      <button type="button" data-theme-choice="dark" aria-pressed="false" title="夜色灯火模式">
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#moon"/></svg>
+        <span>夜色</span>
+      </button>
+    </div>
+  </div>
+
   <main class="login-shell">
     <section class="scenic-copy" aria-label="ZBProxy 简介">
       <div class="scenic-pill">
         <span class="lantern-dot" aria-hidden="true"></span>
         <span>ZBPROXY · MINECRAFT PROXY</span>
       </div>
-      <h1 class="scenic-title">夜色灯火，<br>静候每一次联机归途</h1>
+      <h1 class="scenic-title title-day">晨光微澜，<br>开启畅快联机之旅</h1>
+      <h1 class="scenic-title title-night">夜色灯火，<br>静候每一次联机归途</h1>
       <p class="scenic-subtitle">出口线路 · 入口端口 · 玩家分流 · 白名单 · 连接监控</p>
     </section>
 
