@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>登录 · ZBProxy 控制台</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" as="image" href="/login-bg.webp" type="image/webp">
+  <link rel="stylesheet" href="/login.css">
+  <script src="/login.js" defer></script>
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true">
+    <img class="backdrop-image" src="/login-bg.webp" alt="" width="1376" height="768" decoding="sync" fetchpriority="high">
+    <div class="backdrop-glow"></div>
+    <div class="backdrop-scrim"></div>
+    <div class="fireflies">
+      <span class="firefly f1"></span>
+      <span class="firefly f2"></span>
+      <span class="firefly f3"></span>
+      <span class="firefly f4"></span>
+      <span class="firefly f5"></span>
+      <span class="firefly f6"></span>
+      <span class="firefly f7"></span>
+      <span class="firefly f8"></span>
+      <span class="firefly f9"></span>
+      <span class="firefly f10"></span>
+      <span class="firefly f11"></span>
+      <span class="firefly f12"></span>
+    </div>
+  </div>
+
+  <main class="login-shell">
+    <section class="scenic-copy" aria-label="ZBProxy 简介">
+      <div class="scenic-pill">
+        <span class="lantern-dot" aria-hidden="true"></span>
+        <span>ZBPROXY · MINECRAFT PROXY</span>
+      </div>
+      <h1 class="scenic-title">夜色灯火，<br>静候每一次联机归途</h1>
+      <p class="scenic-subtitle">出口线路 · 入口端口 · 玩家分流 · 白名单 · 连接监控</p>
+    </section>
+
+    <section class="auth-card" aria-labelledby="login-heading">
+      <header class="card-brand">
+        <span class="brand-badge" aria-hidden="true">
+          <svg class="icon brand-icon"><use href="/icons.svg#lantern"/></svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">ZBProxy</span>
+          <span class="brand-tag">管理控制台</span>
+        </div>
+      </header>
+
+      <div class="card-intro">
+        <h2 id="login-heading">欢迎回来</h2>
+        <p>请使用管理账号与密码登录代理控制台</p>
+      </div>
+
+      <div id="login-banner" class="banner" role="alert" aria-live="polite" hidden></div>
+
+      <form id="login-form" class="login-form" method="post" action="/api/login" novalidate>
+        <div class="field">
+          <label for="username">用户名</label>
+          <div class="input-wrap">
+            <svg class="icon field-icon" aria-hidden="true"><use href="/icons.svg#user"/></svg>
+            <input
+              id="username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="请输入管理用户名"
+              required
+              autofocus>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="password">密码</label>
+          <div class="input-wrap">
+            <svg class="icon field-icon" aria-hidden="true"><use href="/icons.svg#lock"/></svg>
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="请输入管理密码"
+              required>
+            <button
+              id="toggle-password"
+              class="visibility-toggle"
+              type="button"
+              aria-label="显示密码"
+              aria-pressed="false"
+              title="显示或隐藏密码">
+              <svg id="toggle-password-icon" class="icon" aria-hidden="true"><use href="/icons.svg#eye"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="form-options">
+          <label class="remember-label" for="remember">
+            <input id="remember" name="remember" type="checkbox" checked>
+            <span class="checkbox-box" aria-hidden="true"></span>
+            <span>保持登录 7 天</span>
+          </label>
+          <span id="connection-state" class="connection-state">
+            <svg class="icon state-icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg>
+            <span id="connection-text">安全会话</span>
+          </span>
+        </div>
+
+        <button id="login-submit" class="submit-button" type="submit">
+          <span class="submit-spinner" aria-hidden="true"></span>
+          <span class="submit-label">进入控制台</span>
+          <svg class="icon submit-arrow" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg>
+        </button>
+      </form>
+
+      <footer class="card-footer">
+        <span>账号与密码配置于 ZBProxy.json 或环境变量</span>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

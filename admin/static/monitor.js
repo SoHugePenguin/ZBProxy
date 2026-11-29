@@ -51,7 +51,8 @@ async function loadMonitor(page = monitorPage) {
   try {
     const query = new URLSearchParams({mode:monitorMode, page:String(page), q:$('monitor-search').value.trim()});
     const response = await fetch(`/api/sessions?${query}`, {signal:monitorAbort.signal});
-    let data; try { data = await response.json(); } catch { throw new Error(response.status === 401 ? '登录已失效，请刷新页面重新登录。' : '服务器暂时无法响应。'); }
+    if (response.status === 401) { redirectToLogin('expired'); return; }
+    let data; try { data = await response.json(); } catch { throw new Error('服务器暂时无法响应。'); }
     if (!response.ok) throw new Error(data.error || '读取连接失败');
     if (current !== monitorSequence || !monitorVisible()) return;
     $('monitor-error').hidden = true; renderMonitor(data);

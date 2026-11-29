@@ -3,16 +3,17 @@ package admin
 import (
 	"bytes"
 	"crypto/sha256"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -51,15 +52,32 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 		return nil, errors.New("非本机管理地址必须设置 ZBProxy.json 的 Web.Password 或环境变量 ZBPROXY_ADMIN_PASSWORD")
 	}
 	static := make(map[string]asset)
-	for _, name := range []string{"index.html", "app.css", "app.js", "network.js", "monitor.js", "icons.svg"} {
+	for _, name := range []string{"index.html", "app.css", "app.js", "network.js", "monitor.js", "icons.svg", "login.html", "login.css", "login.js", "login-bg.webp"} {
 		body, err := assets.ReadFile("static/" + name)
 		if err != nil {
 			return nil, err
 		}
 		hash := sha256.Sum256(body)
-		static["/"+name] = asset{body, `"` + hex.EncodeToString(hash[:8]) + `"`, mime.TypeByExtension("." + strings.Split(name, ".")[1])}
+		static["/"+name] = asset{body, `"` + hex.EncodeToString(hash[:8]) + `"`, contentTypeForAsset(name)}
 	}
-	passwordHash := sha256.Sum256([]byte(password))
+	publicAssets := map[string]bool{
+		"/login.css":     true,
+		"/login.js":      true,
+		"/login-bg.webp": true,
+		"/icons.svg":     true,
+	}
+	auth := newAuthManager(username, password)
+	serveStatic := func(w http.ResponseWriter, r *http.Request, path, cacheControl string) {
+		a, ok := static[path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", a.contentType)
+		w.Header().Set("Cache-Control", cacheControl)
+		w.Header().Set("ETag", a.etag)
+		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(a.body))
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -75,28 +93,129 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 				return
 			}
 		}
-		if password != "" {
-			user, pass, ok := r.BasicAuth()
-			passHash := sha256.Sum256([]byte(pass))
-			if !ok || user != username || subtle.ConstantTimeCompare(passHash[:], passwordHash[:]) != 1 {
-				w.Header().Set("WWW-Authenticate", `Basic realm="ZBProxy", charset="UTF-8"`)
-				http.Error(w, "请使用配置的管理用户名和密码登录", http.StatusUnauthorized)
+		switch r.URL.Path {
+		case "/api/auth":
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet {
+				w.Header().Set("Allow", "GET")
+				jsonResponse(w, http.StatusMethodNotAllowed, map[string]string{"error": "请求方法不支持"})
 				return
 			}
+			authenticated := auth.authenticate(r)
+			payload := map[string]any{
+				"authenticated": authenticated,
+				"auth_required": auth.enabled,
+			}
+			if authenticated && auth.enabled {
+				payload["username"] = auth.username
+			}
+			jsonResponse(w, http.StatusOK, payload)
+			return
+		case "/api/login":
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				jsonResponse(w, http.StatusMethodNotAllowed, map[string]string{"error": "请求方法不支持"})
+				return
+			}
+			if !checkMutationOrigin(w, r) {
+				return
+			}
+			if !auth.enabled {
+				jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "username": auth.username})
+				return
+			}
+			var body struct {
+				Username string `json:"username"`
+				Password string `json:"password"`
+				Remember bool   `json:"remember"`
+			}
+			if err := decode(w, r, &body); err != nil {
+				jsonResponse(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			key := clientRateKey(r)
+			if wait := auth.retryAfter(key); wait > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+				jsonResponse(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请稍后再试"})
+				return
+			}
+			if !auth.verifyCredentials(body.Username, body.Password) {
+				auth.recordFailure(key)
+				jsonResponse(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
+				return
+			}
+			auth.clearFailures(key)
+			token, ttl, err := auth.createSession(body.Remember)
+			if err != nil {
+				jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": "创建登录会话失败，请稍后重试"})
+				return
+			}
+			setSessionCookie(w, r, token, body.Remember, ttl)
+			jsonResponse(w, http.StatusOK, map[string]any{"ok": true, "username": auth.username})
+			return
+		case "/api/logout":
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodPost {
+				w.Header().Set("Allow", "POST")
+				jsonResponse(w, http.StatusMethodNotAllowed, map[string]string{"error": "请求方法不支持"})
+				return
+			}
+			if !checkMutationOrigin(w, r) {
+				return
+			}
+			auth.revokeSession(r)
+			clearSessionCookie(w, r)
+			jsonResponse(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		case "/login":
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !auth.enabled || auth.hasValidSession(r) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/", http.StatusFound)
+				return
+			}
+			serveStatic(w, r, "/login.html", "no-store")
+			return
+		case "/favicon.ico":
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if publicAssets[r.URL.Path] {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			serveStatic(w, r, r.URL.Path, "private, no-cache")
+			return
+		}
+		if auth.enabled && !auth.authenticate(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				jsonResponse(w, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
+				return
+			}
+			if (r.URL.Path == "/" || r.URL.Path == "/index.html") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				http.Redirect(w, r, "/login", http.StatusFound)
+				return
+			}
+			http.Error(w, "请先登录", http.StatusUnauthorized)
+			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method != http.MethodGet {
-				origin := r.Header.Get("Origin")
-				if origin != "" {
-					u, err := url.Parse(origin)
-					if err != nil || u.Host != r.Host {
-						http.Error(w, "Invalid origin", http.StatusForbidden)
-						return
-					}
-				}
-				if r.Header.Get("X-ZBProxy-Admin") != "1" {
-					http.Error(w, "Invalid request", http.StatusForbidden)
+				if !checkMutationOrigin(w, r) {
 					return
 				}
 			}
@@ -118,19 +237,11 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 		if path == "/" {
 			path = "/index.html"
 		}
-		if path == "/favicon.ico" {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		a, ok := static[path]
-		if !ok {
+		if path == "/login.html" {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", a.contentType)
-		w.Header().Set("Cache-Control", "private, no-cache")
-		w.Header().Set("ETag", a.etag)
-		http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(a.body))
+		serveStatic(w, r, path, "private, no-cache")
 	})
 	var finalHandler http.Handler = handler
 	if len(accessLogger) > 0 && accessLogger[0] != nil {
@@ -187,6 +298,47 @@ func logRequests(next http.Handler, logger *log.Logger) http.Handler {
 			Int("status", status).Str("remote", r.RemoteAddr).
 			Int64("duration_us", time.Since(start).Microseconds()).Msg("Web request")
 	})
+}
+
+func contentTypeForAsset(name string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".js":
+		return "text/javascript; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".webp":
+		return "image/webp"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	default:
+		if t := mime.TypeByExtension(ext); t != "" {
+			return t
+		}
+		return "application/octet-stream"
+	}
+}
+
+func checkMutationOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host != r.Host {
+			http.Error(w, "Invalid origin", http.StatusForbidden)
+			return false
+		}
+	}
+	if r.Header.Get("X-ZBProxy-Admin") != "1" {
+		http.Error(w, "Invalid request", http.StatusForbidden)
+		return false
+	}
+	return true
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) {

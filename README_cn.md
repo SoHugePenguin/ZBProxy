@@ -112,7 +112,7 @@ go build -trimpath -ldflags="-s -w" -o zbproxy ./cmd/zbproxy
 ssh -L 8080:127.0.0.1:8080 user@your-server
 ```
 
-如果需要监听其他地址，在 `ZBProxy.json` 的 `Web.Password` 中填写管理密码；登录用户名在 `Web.Username` 中设置，未填写时默认为 `admin`。也可使用环境变量 `ZBPROXY_ADMIN_PASSWORD`，非空环境变量优先于配置文件。用户名和密码配置修改后重启生效。HTTP Basic 登录本身不加密，远程访问请使用 SSH 隧道或 HTTPS 反向代理。
+如果需要监听其他地址，在 `ZBProxy.json` 的 `Web.Password` 中填写管理密码；登录用户名在 `Web.Username` 中设置，未填写时默认为 `admin`。也可使用环境变量 `ZBPROXY_ADMIN_PASSWORD`，非空环境变量优先于配置文件。用户名和密码配置修改后重启生效。访问管理页时会进入自定义网页登录界面（使用 HttpOnly 会话 Cookie，API 同时兼容 HTTP Basic 认证）；登录过程本身不加密，远程访问请使用 SSH 隧道或 HTTPS 反向代理。
 
 ```bash
 ZBPROXY_ADMIN_PASSWORD='替换为自己的密码' ./zbproxy -web 0.0.0.0:8080

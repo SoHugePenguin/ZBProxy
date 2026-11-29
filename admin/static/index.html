@@ -12,7 +12,7 @@
   <script src="/monitor.js" defer></script>
 </head>
 <body>
-  <header class="header"><div class="header-inner"><a class="brand" href="/" aria-label="ZBProxy 首页"><span class="brand-mark">ZB</span><span>ZBProxy</span></a><span class="header-label">个人管理面板</span></div></header>
+  <header class="header"><div class="header-inner"><a class="brand" href="/" aria-label="ZBProxy 首页"><span class="brand-mark">ZB</span><span>ZBProxy</span></a><div class="header-meta"><span class="header-label">个人管理面板</span><span id="auth-user" class="header-user" hidden></span><button id="logout-button" class="button secondary compact header-logout" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#log-out"/></svg>退出登录</button></div></div></header>
   <main>
     <div class="intro"><div><div class="eyebrow">ZBPROXY</div><h1>代理控制台</h1></div><button id="refresh" class="button secondary" type="button" title="刷新当前列表" aria-label="刷新当前列表"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh"/></svg></button></div>
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>

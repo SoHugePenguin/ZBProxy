@@ -1,0 +1,715 @@
+:root {
+  color-scheme: dark;
+  --night-950: #060b16;
+  --night-900: #0b1324;
+  --night-800: #122038;
+  --text-primary: #f6f2ea;
+  --text-secondary: #a9b8cf;
+  --text-muted: #7f91ac;
+  --amber-300: #ffd48a;
+  --amber-400: #f6b85a;
+  --amber-500: #e38c30;
+  --amber-600: #c46f1c;
+  --aqua-300: #7be8d8;
+  --danger-bg: rgba(185, 52, 52, 0.22);
+  --danger-border: rgba(255, 134, 126, 0.38);
+  --danger-text: #ffd6d1;
+  --info-bg: rgba(74, 198, 178, 0.14);
+  --info-border: rgba(123, 232, 216, 0.3);
+  --info-text: #cff8f0;
+  font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  font-synthesis: none;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--night-950);
+  color: var(--text-primary);
+}
+
+body {
+  position: relative;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Full-bleed Minecraft shader night backdrop */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  background: radial-gradient(circle at 26% 74%, #281b12 0%, #0b1324 55%, #050912 100%);
+  pointer-events: none;
+}
+
+.backdrop-image {
+  position: absolute;
+  inset: -2%;
+  width: 104%;
+  height: 104%;
+  object-fit: cover;
+  object-position: 36% 52%;
+  filter: saturate(1.06) contrast(1.03);
+  transform-origin: 35% 55%;
+  animation: night-pan 34s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.backdrop-glow {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(46% 42% at 28% 72%, rgba(255, 176, 76, 0.16) 0%, rgba(255, 176, 76, 0) 70%),
+    radial-gradient(38% 36% at 78% 18%, rgba(122, 165, 232, 0.1) 0%, rgba(122, 165, 232, 0) 72%);
+}
+
+.backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(104deg, rgba(6, 11, 22, 0.04) 0%, rgba(6, 11, 22, 0.12) 48%, rgba(6, 12, 24, 0.42) 80%, rgba(5, 10, 20, 0.56) 100%),
+    linear-gradient(180deg, rgba(5, 10, 20, 0.18) 0%, rgba(5, 10, 20, 0) 28%, rgba(5, 10, 20, 0.08) 68%, rgba(4, 8, 17, 0.68) 100%);
+}
+
+/* Subtle warm lantern fireflies */
+.fireflies {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.firefly {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff3c7 0%, #ffb954 45%, rgba(255, 174, 66, 0) 75%);
+  opacity: 0;
+  filter: blur(0.4px);
+  animation: firefly-drift var(--dur, 11s) ease-in-out var(--delay, 0s) infinite;
+}
+
+.f1  { left: 16%; top: 58%; width: 6px; height: 6px; --dur: 12s; --delay: -2s; --dx: 24px; --dy: -42px; }
+.f2  { left: 23%; top: 69%; width: 5px; height: 5px; --dur: 10s; --delay: -5s; --dx: -18px; --dy: -36px; }
+.f3  { left: 31%; top: 52%; width: 4px; height: 4px; --dur: 14s; --delay: -1s; --dx: 28px; --dy: -50px; }
+.f4  { left: 38%; top: 64%; width: 6px; height: 6px; --dur: 11s; --delay: -7s; --dx: -14px; --dy: -44px; }
+.f5  { left: 45%; top: 48%; width: 4px; height: 4px; --dur: 13s; --delay: -3s; --dx: 16px; --dy: -34px; }
+.f6  { left: 12%; top: 44%; width: 5px; height: 5px; --dur: 15s; --delay: -9s; --dx: 20px; --dy: -38px; }
+.f7  { left: 29%; top: 76%; width: 5px; height: 5px; --dur: 9.5s; --delay: -4s; --dx: 22px; --dy: -30px; }
+.f8  { left: 52%; top: 62%; width: 4px; height: 4px; --dur: 13.5s; --delay: -6s; --dx: -20px; --dy: -40px; }
+.f9  { left: 42%; top: 74%; width: 5px; height: 5px; --dur: 11.5s; --delay: -8s; --dx: 14px; --dy: -32px; background: radial-gradient(circle, #d6fff7 0%, #5eead4 45%, rgba(94, 234, 212, 0) 75%); }
+.f10 { left: 19%; top: 34%; width: 4px; height: 4px; --dur: 16s; --delay: -11s; --dx: 18px; --dy: -28px; }
+.f11 { left: 58%; top: 72%; width: 4px; height: 4px; --dur: 12.5s; --delay: -2.5s; --dx: -16px; --dy: -34px; background: radial-gradient(circle, #d6fff7 0%, #5eead4 45%, rgba(94, 234, 212, 0) 75%); }
+.f12 { left: 35%; top: 40%; width: 5px; height: 5px; --dur: 14.5s; --delay: -10s; --dx: 12px; --dy: -46px; }
+
+/* Main layout shell */
+.login-shell {
+  position: relative;
+  z-index: 1;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(350px, 416px);
+  align-items: center;
+  gap: clamp(32px, 5vw, 72px);
+  padding: clamp(28px, 4.5vw, 56px) clamp(28px, 6.5vw, 96px);
+  max-width: 1520px;
+  margin: 0 auto;
+}
+
+/* Left scenic poetic caption tucked softly at the lower shore */
+.scenic-copy {
+  align-self: end;
+  padding-bottom: 4px;
+  max-width: 400px;
+  animation: fade-up 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.scenic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(8, 14, 27, 0.58);
+  border: 1px solid rgba(255, 217, 158, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--amber-300);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  margin-bottom: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+
+.lantern-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber-400);
+  box-shadow: 0 0 10px 2px rgba(246, 184, 90, 0.85);
+}
+
+.scenic-title {
+  margin: 0 0 8px;
+  font-size: clamp(23px, 2.25vw, 30px);
+  font-weight: 650;
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+  color: #fcf8f0;
+  text-shadow: 0 4px 24px rgba(2, 6, 15, 0.92), 0 1px 4px rgba(2, 6, 15, 0.85);
+}
+
+.scenic-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: rgba(229, 237, 249, 0.86);
+  text-shadow: 0 2px 16px rgba(2, 6, 15, 0.92);
+}
+
+/* Frosted night-glass auth card */
+.auth-card {
+  position: relative;
+  width: 100%;
+  padding: 34px 32px 26px;
+  border-radius: 22px;
+  background: linear-gradient(158deg, rgba(13, 22, 40, 0.64) 0%, rgba(8, 14, 27, 0.74) 100%);
+  border: 1px solid rgba(255, 224, 178, 0.18);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow:
+    0 28px 72px rgba(2, 6, 16, 0.56),
+    0 0 80px -28px rgba(244, 174, 78, 0.24),
+    inset 0 1px 0 rgba(255, 240, 214, 0.18);
+  animation: card-enter 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.auth-card::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 24px;
+  right: 24px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 208, 134, 0.62), transparent);
+  pointer-events: none;
+}
+
+.auth-card.is-shaking {
+  animation: card-shake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.card-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.brand-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: var(--amber-300);
+  background: linear-gradient(145deg, rgba(246, 184, 90, 0.24) 0%, rgba(227, 140, 48, 0.1) 100%);
+  border: 1px solid rgba(246, 184, 90, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 242, 214, 0.22), 0 0 22px -4px rgba(246, 184, 90, 0.4);
+}
+
+.brand-icon {
+  width: 21px;
+  height: 21px;
+}
+
+.brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.brand-name {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.brand-tag {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--amber-300);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(246, 184, 90, 0.12);
+  border: 1px solid rgba(246, 184, 90, 0.2);
+}
+
+.card-intro {
+  margin-bottom: 24px;
+}
+
+.card-intro h2 {
+  margin: 0 0 6px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: #fcf9f2;
+}
+
+.card-intro p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* Inline status/error banner */
+.banner {
+  margin-bottom: 18px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  border: 1px solid transparent;
+  overflow-wrap: anywhere;
+}
+
+.banner.is-error {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.banner.is-info {
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info-text);
+}
+
+/* Form controls */
+.login-form {
+  display: grid;
+  gap: 17px;
+}
+
+.field {
+  display: grid;
+  gap: 7px;
+}
+
+.field label {
+  font-size: 12px;
+  font-weight: 550;
+  color: #cdd8e8;
+  letter-spacing: 0.01em;
+}
+
+.input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.field-icon {
+  position: absolute;
+  left: 14px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  pointer-events: none;
+  transition: color 0.18s ease;
+}
+
+.input-wrap input {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px 0 42px;
+  border-radius: 12px;
+  border: 1px solid rgba(186, 206, 236, 0.16);
+  background: rgba(6, 11, 22, 0.56);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.input-wrap input[id="password"] {
+  padding-right: 44px;
+}
+
+.input-wrap input::placeholder {
+  color: rgba(154, 173, 201, 0.52);
+}
+
+.input-wrap input:hover {
+  border-color: rgba(212, 226, 247, 0.28);
+}
+
+.input-wrap input:focus {
+  outline: none;
+  border-color: rgba(246, 184, 90, 0.78);
+  background: rgba(8, 14, 27, 0.78);
+  box-shadow: 0 0 0 3px rgba(246, 184, 90, 0.18);
+}
+
+.input-wrap:focus-within .field-icon {
+  color: var(--amber-300);
+}
+
+/* Keep dark glass appearance when browser autofills credentials */
+.input-wrap input:-webkit-autofill,
+.input-wrap input:-webkit-autofill:hover,
+.input-wrap input:-webkit-autofill:focus {
+  -webkit-box-shadow: 0 0 0 100px #091121 inset;
+  -webkit-text-fill-color: var(--text-primary);
+  caret-color: var(--text-primary);
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+.visibility-toggle {
+  position: absolute;
+  right: 6px;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.visibility-toggle:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.visibility-toggle:focus-visible {
+  outline: 2px solid var(--amber-400);
+  outline-offset: 2px;
+}
+
+/* Remember & connection status row */
+.form-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.remember-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-label input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+}
+
+.checkbox-box {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1px solid rgba(186, 206, 236, 0.34);
+  background: rgba(6, 11, 22, 0.56);
+  display: grid;
+  place-items: center;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.checkbox-box::after {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid #1c1104;
+  border-bottom: 2px solid #1c1104;
+  transform: rotate(-45deg) scale(0);
+  margin-top: -2px;
+  transition: transform 0.14s ease;
+}
+
+.remember-label input:checked + .checkbox-box {
+  background: linear-gradient(135deg, var(--amber-300), var(--amber-500));
+  border-color: var(--amber-400);
+}
+
+.remember-label input:checked + .checkbox-box::after {
+  transform: rotate(-45deg) scale(1);
+}
+
+.remember-label input:focus-visible + .checkbox-box {
+  outline: 2px solid var(--amber-400);
+  outline-offset: 2px;
+}
+
+.connection-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.connection-state.is-secure {
+  color: var(--aqua-300);
+}
+
+.state-icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Primary glowing lantern CTA */
+.submit-button {
+  margin-top: 6px;
+  width: 100%;
+  height: 48px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f8c46f 0%, #e59033 100%);
+  color: #1c1104;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow:
+    0 12px 28px -8px rgba(236, 152, 54, 0.56),
+    inset 0 1px 0 rgba(255, 248, 228, 0.55);
+  transition: transform 0.16s ease, box-shadow 0.18s ease, filter 0.18s ease, opacity 0.18s ease;
+}
+
+.submit-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow:
+    0 16px 34px -8px rgba(244, 166, 66, 0.68),
+    inset 0 1px 0 rgba(255, 250, 236, 0.65);
+}
+
+.submit-button:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.submit-button:focus-visible {
+  outline: 3px solid rgba(255, 212, 138, 0.8);
+  outline-offset: 3px;
+}
+
+.submit-button:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.submit-arrow {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.18s ease;
+}
+
+.submit-button:hover:not(:disabled) .submit-arrow {
+  transform: translateX(3px);
+}
+
+.submit-spinner {
+  display: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid rgba(28, 17, 4, 0.25);
+  border-top-color: #1c1104;
+  animation: spin 0.7s linear infinite;
+}
+
+.submit-button.is-loading .submit-spinner {
+  display: inline-block;
+}
+
+.submit-button.is-loading .submit-arrow {
+  display: none;
+}
+
+.card-footer {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(186, 206, 236, 0.11);
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+@keyframes night-pan {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.036) translate3d(-0.7%, -0.45%, 0);
+  }
+}
+
+@keyframes firefly-drift {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.75);
+  }
+  20% {
+    opacity: 0.85;
+  }
+  55% {
+    opacity: 0.45;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--dx, 18px), var(--dy, -36px), 0) scale(1.1);
+  }
+}
+
+@keyframes card-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes card-shake {
+  15%, 85% { transform: translateX(-3px); }
+  30%, 70% { transform: translateX(5px); }
+  45%, 55% { transform: translateX(-5px); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Responsive tablet & mobile layout */
+@media (max-width: 960px) {
+  .backdrop-image {
+    object-position: 28% 52%;
+  }
+
+  .backdrop-scrim {
+    background:
+      linear-gradient(180deg, rgba(6, 11, 22, 0.18) 0%, rgba(6, 11, 22, 0.42) 54%, rgba(5, 10, 20, 0.74) 100%);
+  }
+
+  .login-shell {
+    grid-template-columns: minmax(0, 420px);
+    justify-content: center;
+    align-content: center;
+    gap: 20px;
+    padding: 28px 18px;
+  }
+
+  .scenic-copy {
+    align-self: auto;
+    padding-bottom: 0;
+    text-align: center;
+  }
+
+  .scenic-pill {
+    margin-bottom: 12px;
+  }
+
+  .scenic-title {
+    font-size: 24px;
+    margin-bottom: 0;
+  }
+
+  .scenic-title br {
+    display: none;
+  }
+
+  .scenic-subtitle {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .auth-card {
+    padding: 26px 22px 22px;
+    border-radius: 18px;
+  }
+
+  .card-brand {
+    margin-bottom: 18px;
+  }
+
+  .card-intro {
+    margin-bottom: 20px;
+  }
+
+  .card-intro h2 {
+    font-size: 21px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop-image,
+  .firefly,
+  .scenic-copy,
+  .auth-card,
+  .submit-spinner {
+    animation: none !important;
+  }
+
+  .fireflies {
+    display: none;
+  }
+}

@@ -1,14 +1,31 @@
 'use strict';
 const $ = id => document.getElementById(id);
-let state = {enabled:false,total:0,page:1,pages:1}, busy = false, loaded = false, sequence = 0, searchTimer, playerView = 'whitelist', whitelistPicker;
+let state = {enabled:false,total:0,page:1,pages:1}, busy = false, loaded = false, sequence = 0, searchTimer, playerView = 'whitelist', whitelistPicker, redirectingToLogin = false;
+function redirectToLogin(reason = 'expired') {
+  if (redirectingToLogin) return;
+  redirectingToLogin = true;
+  window.location.replace(reason ? `/login?${encodeURIComponent(reason)}=1` : '/login');
+}
 function notice(message, error = false) { const el=$('notice'); el.textContent=message; el.className=error?'notice error':'notice'; el.hidden=!message; }
 async function api(path, method='GET', body) {
   const options={method,headers:{'X-ZBProxy-Admin':'1'}};
   if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
   const response=await fetch(path,options);
-  let data; try{data=await response.json();}catch{throw new Error(response.status===401?'登录已失效，请刷新页面重新登录。':'服务器暂时无法响应，请稍后重试。');}
+  if(response.status===401){redirectToLogin('expired');throw new Error('登录已失效，正在跳转到登录页…');}
+  let data; try{data=await response.json();}catch{throw new Error('服务器暂时无法响应，请稍后重试。');}
   if(!response.ok)throw new Error(data.error||'请求失败，请稍后重试。');
   return data;
+}
+async function initAuth() {
+  try {
+    const response = await fetch('/api/auth', {cache:'no-store'});
+    if (!response.ok) return;
+    const data = await response.json();
+    if (!data.auth_required) return;
+    if (!data.authenticated) { redirectToLogin('expired'); return; }
+    if (data.username) { $('auth-user').textContent = data.username; $('auth-user').hidden = false; }
+    $('logout-button').hidden = false;
+  } catch {}
 }
 // A paged picker keeps selections across searches without loading the whole registry.
 function createPlayerPicker(parent, {selected=[], assigned=new Map(), whitelist=false, onChange=()=>{}}={}) {
@@ -141,3 +158,9 @@ $('next').addEventListener('click',()=>load(state.page+1));
 $('search-form').addEventListener('submit',event=>{event.preventDefault();clearTimeout(searchTimer);load(1);});
 $('search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(1),250);});
 $('names').setAttribute('aria-describedby','names-help');
+$('logout-button')?.addEventListener('click',async()=>{
+  const button=$('logout-button');button.disabled=true;
+  try{await fetch('/api/logout',{method:'POST',headers:{'X-ZBProxy-Admin':'1'}});}catch{}
+  redirectToLogin('logged_out');
+});
+initAuth();
