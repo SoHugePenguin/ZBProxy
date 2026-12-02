@@ -62,6 +62,55 @@ function parseProxyLine(raw) {
   if (third < 0) return {error: '格式不完整：需要 IP:端口 或 IP:端口:用户名:密码'};
   return {type, host, port: Number(portStr), username: auth.slice(0, third), password: auth.slice(third + 1)};
 }
+function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function generateBatchOutboundNames(prefixRaw, parsedItems, existingNames) {
+  const taken = new Set(existingNames);
+  taken.add('RESET');
+  taken.add('REJECT');
+  const prefix = (prefixRaw || '').trim();
+  const names = [];
+  if (prefix) {
+    const trailing = /^(.*?)(\d+)$/.exec(prefix);
+    let base = prefix, nextNum = 1, pad = 2;
+    if (trailing) {
+      base = trailing[1];
+      nextNum = Number(trailing[2]);
+      pad = Math.max(trailing[2].length, 2);
+    } else {
+      const matcher = new RegExp(`^${escapeRegex(prefix)}(\\d+)$`);
+      let maxNum = 0;
+      for (const name of existingNames) {
+        const m = matcher.exec(name);
+        if (m) {
+          const n = Number(m[1]);
+          if (n > maxNum) maxNum = n;
+          if (m[1].length > pad) pad = m[1].length;
+        }
+      }
+      nextNum = maxNum + 1;
+    }
+    for (let i = 0; i < parsedItems.length; i++) {
+      let candidate;
+      do {
+        const suffix = String(nextNum++).padStart(pad, '0');
+        candidate = `${base.slice(0, Math.max(1, 128 - suffix.length))}${suffix}`;
+      } while (taken.has(candidate));
+      taken.add(candidate);
+      names.push(candidate);
+    }
+    return names;
+  }
+  for (const parsed of parsedItems) {
+    const base = hostPort(parsed.host, parsed.port).slice(0, 120);
+    let candidate = base, n = 2;
+    while (taken.has(candidate)) {
+      candidate = `${base}-${n++}`;
+    }
+    taken.add(candidate);
+    names.push(candidate);
+  }
+  return names;
+}
 const proxyName = value => ({'':'直连', direct:'直连', socks:'SOCKS5', socks5:'SOCKS5', socks4:'SOCKS4', socks4a:'SOCKS4a', http:'HTTP CONNECT'})[value || ''] || value;
 function setView(view) {
   networkView = view;
@@ -104,10 +153,10 @@ function renderNetwork() {
   if (!items.length) { const row = document.createElement('tr'); const td = cell(`暂无${labels[networkView][0]}`, 'empty'); td.colSpan = heads[networkView].length; row.append(td); fragment.append(row); }
   $('network-rows').replaceChildren(fragment); $('network-summary').textContent = `共 ${items.length} ${networkView === 'routes' ? '条规则' : '个' + (networkView === 'services' ? '入口' : '出口')}`;
 }
-async function saveNetwork(next) {
+async function saveNetwork(next, successMessage = '配置已保存并生效。') {
   if (savingNetwork) throw new Error('配置正在保存，请稍候');
   savingNetwork = true; renderNetwork();
-  try { networkState = await api('/api/network', 'PUT', next); probeResults.clear(); renderProbes(); notice('配置已保存并生效。'); renderNetwork(); }
+  try { networkState = await api('/api/network', 'PUT', next); probeResults.clear(); renderProbes(); notice(successMessage); renderNetwork(); }
   finally { savingNetwork = false; renderNetwork(); }
 }
 async function removeNetworkItem(kind, index) {
@@ -141,18 +190,35 @@ async function openEditor(kind, index = -1) {
   const parent = $('editor-fields'); parent.replaceChildren(); $('editor-error').hidden = true;
   const newestOutbounds = [...networkState.outbounds].reverse();
   const choices = newestOutbounds.map(out => [out.Name, out.Name]).concat([['RESET','拒绝连接 (RESET)'],['REJECT','拒绝连接 (REJECT)']]);
+  let batchOutbounds = null;
   if (kind === 'outbounds') {
     const item = original || {TargetAddress:'mc.hypixel.net', TargetPort:25565}, p = item.ProxyOptions || {};
     const defaultProxyType = original ? (p.Type || 'direct') : 'socks5';
-    field(parent, '出口名称', 'f-name', 'text', item.Name, {required:true, maxlength:128}); $('f-name').readOnly = !!original;
+    const nameInput = field(parent, '出口名称', 'f-name', 'text', item.Name, {required:true, maxlength:128});
+    const nameLabel = nameInput.previousElementSibling;
+    nameInput.readOnly = !!original;
     const target = group(parent, '目标服务器'); field(target, '服务器地址', 'f-target', 'text', item.TargetAddress, {required:true}); field(target, '端口', 'f-port', 'number', item.TargetPort, {required:true,min:1,max:65535});
     const proxyType = field(parent, '连接方式', 'f-proxy-type', 'select', defaultProxyType, {choices:[['socks5','SOCKS5'],['direct','直连'],['http','HTTP CONNECT'],['socks4','SOCKS4'],['socks4a','SOCKS4a']].concat(p.Type === 'socks' ? [['socks','SOCKS5（原配置）']] : [])});
     const proxy = group(parent, '上游代理'), [host, port] = splitAddress(p.Address);
     const quickWrap = document.createElement('div'); quickWrap.className = 'form-field proxy-quick-wrap';
-    const quickLabel = document.createElement('label'); quickLabel.htmlFor = 'f-proxy-quick'; quickLabel.textContent = '单行快捷导入（自动识别）';
-    const quickInput = document.createElement('input'); quickInput.id = 'f-proxy-quick'; quickInput.type = 'text'; quickInput.placeholder = '粘贴 82.108.66.136:5775:用户名:密码，自动拆分填入下方'; quickInput.autocomplete = 'off'; quickInput.spellcheck = false;
-    const quickStatus = document.createElement('div'); quickStatus.id = 'f-proxy-quick-status'; quickStatus.className = 'proxy-quick-status'; quickStatus.setAttribute('role', 'status'); quickStatus.setAttribute('aria-live', 'polite'); quickStatus.textContent = '支持 IP:端口:用户名:密码、IP:端口 或 socks5:// 链接，也可直接粘贴到代理地址框';
-    quickWrap.append(quickLabel, quickInput, quickStatus); proxy.append(quickWrap);
+    const quickLabel = document.createElement('label'); quickLabel.htmlFor = 'f-proxy-quick';
+    quickLabel.textContent = original ? '单行快捷导入（自动识别）' : '快捷粘贴导入（支持单行或多行批量添加）';
+    const quickInput = document.createElement(original ? 'input' : 'textarea');
+    quickInput.id = 'f-proxy-quick';
+    if (original) {
+      quickInput.type = 'text';
+      quickInput.placeholder = '粘贴 82.108.66.136:5775:用户名:密码，自动拆分填入下方';
+    } else {
+      quickInput.rows = 3;
+      quickInput.placeholder = '支持一次粘贴多行，每行创建一个出口：\n82.108.66.136:5775:用户名:密码\n136.0.118.193:6565:用户名:密码';
+    }
+    quickInput.autocomplete = 'off'; quickInput.spellcheck = false;
+    const defaultHint = original
+      ? '支持 IP:端口:用户名:密码、IP:端口 或 socks5:// 链接，也可直接粘贴到代理地址框'
+      : '单行自动填入下方；多行自动进入批量模式（出口名称可填前缀自动续编，或留空按 IP:端口 命名）';
+    const quickStatus = document.createElement('div'); quickStatus.id = 'f-proxy-quick-status'; quickStatus.className = 'proxy-quick-status'; quickStatus.setAttribute('role', 'status'); quickStatus.setAttribute('aria-live', 'polite'); quickStatus.textContent = defaultHint;
+    const batchPreview = document.createElement('div'); batchPreview.id = 'f-proxy-batch-preview'; batchPreview.className = 'proxy-batch-preview'; batchPreview.hidden = true;
+    quickWrap.append(quickLabel, quickInput, quickStatus, batchPreview); proxy.append(quickWrap);
     const hostInput = field(proxy, '代理地址', 'f-proxy-host', 'text', host, {placeholder:'例如 82.108.66.136'});
     const portInput = field(proxy, '代理端口', 'f-proxy-port', 'number', port, {min:1,max:65535,placeholder:'5775'});
     const authRow = document.createElement('div'); authRow.className = 'form-row-even';
@@ -163,17 +229,107 @@ async function openEditor(kind, index = -1) {
     field(proxy, '网络', 'f-network', 'select', p.Network || 'tcp', {choices:[['tcp','自动'],['tcp4','IPv4'],['tcp6','IPv6']]});
     const clearPass = field(proxy, '清除已保存密码', 'f-clear-password', 'checkbox', false);
     if (!hasSavedPassword) clearPass.closest('.form-field').hidden = true;
-    const update = () => { proxy.hidden = proxyType.value === 'direct'; hostInput.required = portInput.required = !proxy.hidden; };
+    const singleProxyNodes = [hostInput.closest('.form-field'), portInput.closest('.form-field'), authRow];
+    const existingNames = networkState.outbounds.map(out => out.Name);
+    const update = () => {
+      const isDirect = proxyType.value === 'direct';
+      proxy.hidden = isDirect;
+      const inBatch = !original && !isDirect && batchOutbounds !== null;
+      singleProxyNodes.forEach(node => { node.hidden = inBatch; });
+      hostInput.required = portInput.required = !isDirect && !inBatch;
+      nameInput.required = !inBatch;
+      if (!original) {
+        nameLabel.textContent = inBatch ? '出口名称前缀（可选，留空按 IP:端口 自动命名）' : '出口名称';
+        nameInput.placeholder = inBatch ? '例如 静态机房代理 或 20261203原生ip-01（自动续编）' : '';
+      }
+      if (inBatch) {
+        const hasErrors = batchOutbounds.errors.length > 0;
+        $('editor-save-label').textContent = hasErrors ? '请修正格式错误的行' : `批量添加 ${batchOutbounds.items.length} 个出口`;
+        $('editor-save').disabled = hasErrors || !batchOutbounds.items.length;
+      } else {
+        $('editor-save-label').textContent = '保存并生效';
+        $('editor-save').disabled = false;
+      }
+    };
+    const renderBatchPreview = () => {
+      if (!batchOutbounds || proxyType.value === 'direct') {
+        batchPreview.hidden = true;
+        batchPreview.replaceChildren();
+        return;
+      }
+      batchPreview.hidden = false;
+      batchPreview.replaceChildren();
+      if (batchOutbounds.errors.length) {
+        quickStatus.className = 'proxy-quick-status is-error';
+        quickStatus.textContent = `发现 ${batchOutbounds.errors.length} 行格式有误，修正后即可批量添加（已识别 ${batchOutbounds.items.length} 条有效代理）`;
+        for (const err of batchOutbounds.errors.slice(0, 8)) {
+          const row = document.createElement('div');
+          row.className = 'proxy-batch-row is-error';
+          row.textContent = `第 ${err.lineNo} 行：${err.error}`;
+          batchPreview.append(row);
+        }
+        if (batchOutbounds.errors.length > 8) {
+          const more = document.createElement('div');
+          more.className = 'proxy-batch-row is-error';
+          more.textContent = `… 另有 ${batchOutbounds.errors.length - 8} 行格式错误`;
+          batchPreview.append(more);
+        }
+        return;
+      }
+      const names = generateBatchOutboundNames(nameInput.value, batchOutbounds.items, existingNames);
+      batchOutbounds.names = names;
+      quickStatus.className = 'proxy-quick-status is-ok';
+      quickStatus.textContent = `✓ 已识别 ${batchOutbounds.items.length} 条代理，将一次性创建 ${batchOutbounds.items.length} 个出口`;
+      const showCount = Math.min(batchOutbounds.items.length, 20);
+      for (let i = 0; i < showCount; i++) {
+        const parsed = batchOutbounds.items[i];
+        const row = document.createElement('div');
+        row.className = 'proxy-batch-row';
+        const badge = document.createElement('span'); badge.className = 'proxy-batch-name'; badge.textContent = names[i];
+        const detail = document.createElement('span'); detail.className = 'proxy-batch-detail';
+        const proto = proxyName(parsed.type || proxyType.value);
+        detail.textContent = `${proto} · ${hostPort(parsed.host, parsed.port)}${parsed.username ? ` · ${parsed.username}` : ''}`;
+        row.append(badge, detail);
+        batchPreview.append(row);
+      }
+      if (batchOutbounds.items.length > showCount) {
+        const more = document.createElement('div');
+        more.className = 'proxy-batch-row is-muted';
+        more.textContent = `… 共 ${batchOutbounds.items.length} 个出口（末尾：${names[names.length - 1]}）`;
+        batchPreview.append(more);
+      }
+    };
     const flashFilled = inputs => inputs.forEach(el => { el.classList.remove('autofilled'); void el.offsetWidth; el.classList.add('autofilled'); });
-    const applyProxyLine = (raw, fromHost = false) => {
-      const text = raw.trim();
-      if (!text) {
+    const applyProxyInput = (raw, fromHost = false) => {
+      const rawLines = (raw || '').split(/\r?\n/);
+      const nonEmpty = [];
+      rawLines.forEach((line, i) => { const trimmed = line.trim(); if (trimmed) nonEmpty.push({lineNo: i + 1, text: trimmed}); });
+      if (!nonEmpty.length) {
+        batchOutbounds = null;
         quickStatus.className = 'proxy-quick-status';
-        quickStatus.textContent = '支持 IP:端口:用户名:密码、IP:端口 或 socks5:// 链接，也可直接粘贴到代理地址框';
+        quickStatus.textContent = defaultHint;
+        renderBatchPreview();
+        update();
         return false;
       }
-      const parsed = parseProxyLine(text);
+      if (!original && nonEmpty.length > 1) {
+        const items = [], errors = [];
+        for (const entry of nonEmpty) {
+          const parsed = parseProxyLine(entry.text);
+          if (!parsed || parsed.error) errors.push({lineNo: entry.lineNo, error: parsed?.error || '格式无效'});
+          else items.push(parsed);
+        }
+        batchOutbounds = {items, errors, names: []};
+        if (proxyType.value === 'direct') proxyType.value = 'socks5';
+        renderBatchPreview();
+        update();
+        return errors.length === 0;
+      }
+      batchOutbounds = null;
+      renderBatchPreview();
+      const parsed = parseProxyLine(nonEmpty[0].text);
       if (!parsed || parsed.error) {
+        update();
         if (!fromHost) {
           quickStatus.className = 'proxy-quick-status is-error';
           quickStatus.textContent = parsed?.error || '无法识别格式，请使用 IP:端口:用户名:密码';
@@ -199,26 +355,39 @@ async function openEditor(kind, index = -1) {
       quickStatus.textContent = `✓ 已自动填入 ${hostPort(parsed.host, parsed.port)}${authSummary}`;
       return true;
     };
-    quickInput.addEventListener('input', () => applyProxyLine(quickInput.value, false));
-    quickInput.addEventListener('paste', event => {
-      const pasted = event.clipboardData?.getData('text') || '';
-      if (!pasted.trim()) return;
-      event.preventDefault();
-      const firstLine = pasted.trim().split(/\r?\n/)[0].trim();
-      quickInput.value = firstLine;
-      applyProxyLine(firstLine, false);
-    });
+    quickInput.addEventListener('input', () => applyProxyInput(quickInput.value, false));
+    nameInput.addEventListener('input', () => { if (batchOutbounds) renderBatchPreview(); });
+    if (original) {
+      quickInput.addEventListener('paste', event => {
+        const pasted = event.clipboardData?.getData('text') || '';
+        if (!pasted.trim()) return;
+        event.preventDefault();
+        const firstLine = pasted.trim().split(/\r?\n/)[0].trim();
+        quickInput.value = firstLine;
+        applyProxyInput(firstLine, false);
+      });
+    }
     hostInput.addEventListener('paste', event => {
-      const pasted = (event.clipboardData?.getData('text') || '').trim().split(/\r?\n/)[0].trim();
-      if (!pasted || (!pasted.includes(':') && !pasted.includes('：') && !pasted.includes('@'))) return;
-      const parsed = parseProxyLine(pasted);
+      const rawPasted = event.clipboardData?.getData('text') || '';
+      const lines = rawPasted.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (!lines.length) return;
+      if (!original && lines.length > 1) {
+        event.preventDefault();
+        quickInput.value = lines.join('\n');
+        applyProxyInput(quickInput.value, true);
+        return;
+      }
+      const firstLine = lines[0];
+      if (!firstLine.includes(':') && !firstLine.includes('：') && !firstLine.includes('@')) return;
+      const parsed = parseProxyLine(firstLine);
       if (parsed && !parsed.error) {
         event.preventDefault();
-        quickInput.value = pasted;
-        applyProxyLine(pasted, true);
+        quickInput.value = firstLine;
+        applyProxyInput(firstLine, true);
       }
     });
-    proxyType.addEventListener('change', update); update();
+    proxyType.addEventListener('change', () => { update(); renderBatchPreview(); });
+    update();
     const mc = group(parent, 'Minecraft'); field(mc, 'MOTD 描述', 'f-motd', 'text', item.Minecraft?.MotdDescription || ''); field(mc, '握手服务器名', 'f-rewrite', 'text', item.Minecraft?.RewrittenHostname || '', {placeholder:'默认使用目标服务器地址'});
   } else if (kind === 'services') {
     const item = original || {Bind:'0.0.0.0',Listen:25565}, enc = item.Encryption || {};
@@ -258,22 +427,52 @@ async function openEditor(kind, index = -1) {
     event.preventDefault(); if (savingNetwork) return;
     const next = clone(networkState), value = id => $(id).value.trim();
     let item = original ? clone(original) : {};
-    if (kind === 'outbounds') {
+    let successMessage = '配置已保存并生效。';
+    if (kind === 'outbounds' && !original && value('f-proxy-type') !== 'direct' && batchOutbounds !== null) {
+      if (batchOutbounds.errors.length || !batchOutbounds.items.length) {
+        $('editor-error').textContent = '请先修正格式错误的代理行。';
+        $('editor-error').hidden = false;
+        return;
+      }
+      const names = generateBatchOutboundNames(value('f-name'), batchOutbounds.items, next.outbounds.map(out => out.Name));
+      const targetAddress = value('f-target'), targetPort = Number(value('f-port'));
+      const baseType = value('f-proxy-type'), network = value('f-network');
+      const mcConfig = {OnlineCount:{Max:20,Online:-1,EnableMaxLimit:false}, MotdDescription:value('f-motd'), EnableHostnameRewrite:true, RewrittenHostname:value('f-rewrite')};
+      batchOutbounds.items.forEach((parsed, i) => {
+        next.outbounds.push({
+          Name: names[i],
+          TargetAddress: targetAddress,
+          TargetPort: targetPort,
+          ProxyOptions: {
+            Type: parsed.type || baseType,
+            Network: network,
+            Address: hostPort(parsed.host, parsed.port),
+            Username: parsed.username,
+            Password: parsed.password
+          },
+          Minecraft: clone(mcConfig)
+        });
+      });
+      const previewNames = names.length <= 3 ? names.join('、') : `${names[0]} … ${names[names.length - 1]}`;
+      successMessage = `已批量添加 ${names.length} 个出口（${previewNames}），配置已生效。`;
+    } else if (kind === 'outbounds') {
       item.Name = value('f-name'); item.TargetAddress = value('f-target'); item.TargetPort = Number(value('f-port'));
       item.ProxyOptions = {Type:value('f-proxy-type'), Network:value('f-network'), Address: value('f-proxy-type') === 'direct' ? '' : hostPort(value('f-proxy-host'),value('f-proxy-port')), Username:value('f-proxy-type') === 'direct' ? '' : value('f-user'), Password:$('f-password').value};
       if ($('f-clear-password').checked) next.clear_proxy_passwords = [item.Name];
       item.Minecraft = {...(item.Minecraft || {OnlineCount:{Max:20,Online:-1,EnableMaxLimit:false}}), MotdDescription:value('f-motd'), EnableHostnameRewrite:true, RewrittenHostname:value('f-rewrite')};
+      if (index < 0) next[key].push(item); else next[key][index] = item;
     } else if (kind === 'services') {
       item.Name = value('f-name'); item.Bind = value('f-bind'); item.Listen = Number(value('f-port')); item.DefaultOutbound = value('f-default');
       if (original?.Encryption || $('f-encrypted').checked || value('f-cert') || value('f-key') || $('f-tls-password').value) item.Encryption = {Enabled:$('f-encrypted').checked,CertFile:value('f-cert'),KeyFile:value('f-key'),Password:$('f-tls-password').value};
+      if (index < 0) next[key].push(item); else next[key][index] = item;
     } else {
       const players = routePicker?.values();
       if (players && !players.length) { $('editor-error').textContent = '请至少选择一位已收录玩家。'; $('editor-error').hidden = false; return; }
       item = {Kind:players ? 'name' : 'uuid', ...(players ? {Players:players} : {Value:value('f-value')}), Service:value('f-service'),Outbound:value('f-outbound'),Enabled:$('f-enabled').checked};
+      if (index < 0) next[key].push(item); else next[key][index] = item;
     }
-    if (index < 0) next[key].push(item); else next[key][index] = item;
     $('editor-save').disabled = true; $('editor-cancel').disabled = $('editor-close').disabled = true; $('editor-error').hidden = true;
-    try { await saveNetwork(next); $('editor-dialog').close(); }
+    try { await saveNetwork(next, successMessage); $('editor-dialog').close(); }
     catch (error) { $('editor-error').textContent = error.message; $('editor-error').hidden = false; }
     finally { $('editor-save').disabled = $('editor-cancel').disabled = $('editor-close').disabled = false; }
   };

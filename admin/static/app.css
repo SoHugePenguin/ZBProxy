@@ -1644,7 +1644,8 @@ select:focus {
   gap: 14px;
 }
 
-.form-field.proxy-quick-wrap input {
+.form-field.proxy-quick-wrap input,
+.form-field.proxy-quick-wrap textarea {
   border-style: dashed;
   border-color: var(--accent-border);
   background: var(--accent-soft);
@@ -1652,10 +1653,61 @@ select:focus {
   font-size: 12.5px;
 }
 
-.form-field.proxy-quick-wrap input:focus {
+.form-field.proxy-quick-wrap textarea {
+  min-height: 82px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.form-field.proxy-quick-wrap input:focus,
+.form-field.proxy-quick-wrap textarea:focus {
   border-style: solid;
   border-color: var(--accent);
   background: var(--input-bg-focus);
+}
+
+.proxy-batch-preview {
+  display: grid;
+  gap: 5px;
+  max-height: 156px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.proxy-batch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  line-height: 1.45;
+}
+
+.proxy-batch-name {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+
+.proxy-batch-detail {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.proxy-batch-row.is-error {
+  color: var(--danger-text);
+  justify-content: flex-start;
+}
+
+.proxy-batch-row.is-muted {
+  color: var(--muted);
+  justify-content: center;
 }
 
 .proxy-quick-status {
