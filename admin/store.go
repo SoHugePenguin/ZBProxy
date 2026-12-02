@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +26,9 @@ type diskPolicy struct {
 }
 
 // Store publishes immutable snapshots. Login checks do one atomic load and
-// one map lookup; disk I/O and sorting only happen when an administrator writes.
+// one map lookup; disk I/O only happens when an administrator writes.
+// Keys are kept in insertion order (oldest -> newest) so listings can present
+// the most recently added players first across restarts.
 type Store struct {
 	path    string
 	write   sync.Mutex
@@ -52,21 +53,28 @@ func OpenStore(path string) (*Store, error) {
 			if !validName(name) {
 				return nil, fmt.Errorf("invalid registered Minecraft name: %q", name)
 			}
-			p.registered[strings.ToLower(name)] = name
+			key := strings.ToLower(name)
+			if _, exists := p.registered[key]; !exists {
+				p.registeredKeys = append(p.registeredKeys, key)
+			}
+			p.registered[key] = name
 		}
 		for _, name := range disk.Players {
 			if !validName(name) {
 				return nil, fmt.Errorf("invalid Minecraft name in whitelist: %q", name)
 			}
-			if _, ok := p.registered[strings.ToLower(name)]; !ok {
+			key := strings.ToLower(name)
+			if _, ok := p.registered[key]; !ok {
 				return nil, fmt.Errorf("whitelisted player is not registered: %q", name)
 			}
-			p.names[strings.ToLower(name)] = name
+			if _, exists := p.names[key]; !exists {
+				p.keys = append(p.keys, key)
+			}
+			p.names[key] = name
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	p.sort()
 	s.current.Store(p)
 	return s, nil
 }
@@ -83,17 +91,14 @@ func validName(name string) bool {
 	return true
 }
 
-func (p *policy) sort() {
-	p.keys = make([]string, 0, len(p.names))
-	for key := range p.names {
-		p.keys = append(p.keys, key)
+func filterKeys(keys []string, keep map[string]string) []string {
+	out := make([]string, 0, len(keep))
+	for _, key := range keys {
+		if _, ok := keep[key]; ok {
+			out = append(out, key)
+		}
 	}
-	sort.Strings(p.keys)
-	p.registeredKeys = make([]string, 0, len(p.registered))
-	for key := range p.registered {
-		p.registeredKeys = append(p.registeredKeys, key)
-	}
-	sort.Strings(p.registeredKeys)
+	return out
 }
 
 func (s *Store) AllowPlayer(name string) bool {
@@ -103,6 +108,16 @@ func (s *Store) AllowPlayer(name string) bool {
 	}
 	_, found := p.names[strings.ToLower(name)]
 	return found
+}
+
+// AllRegisteredPlayers returns all registered player names ordered newest-first.
+func (s *Store) AllRegisteredPlayers() []string {
+	p := s.current.Load()
+	out := make([]string, 0, len(p.registeredKeys))
+	for i := len(p.registeredKeys) - 1; i >= 0; i-- {
+		out = append(out, p.registered[p.registeredKeys[i]])
+	}
+	return out
 }
 
 // Update commits to disk before publishing. A failed save leaves the active
@@ -130,7 +145,13 @@ func (s *Store) update(registry bool, enabled *bool, add, remove []string) (int,
 	s.write.Lock()
 	defer s.write.Unlock()
 	old := s.current.Load()
-	next := &policy{enabled: old.enabled, names: make(map[string]string, len(old.names)+len(add)), registered: make(map[string]string, len(old.registered)+len(add))}
+	next := &policy{
+		enabled:        old.enabled,
+		names:          make(map[string]string, len(old.names)+len(add)),
+		keys:           append([]string(nil), old.keys...),
+		registered:     make(map[string]string, len(old.registered)+len(add)),
+		registeredKeys: append([]string(nil), old.registeredKeys...),
+	}
 	for key, name := range old.registered {
 		next.registered[key] = name
 	}
@@ -150,16 +171,20 @@ func (s *Store) update(registry bool, enabled *bool, add, remove []string) (int,
 		changed++
 	}
 	target := next.names
+	targetKeys := &next.keys
 	if registry {
 		target = next.registered
+		targetKeys = &next.registeredKeys
 	}
 	for _, name := range add {
 		key := strings.ToLower(name)
 		if _, exists := target[key]; !exists {
 			target[key] = name
+			*targetKeys = append(*targetKeys, key)
 			changed++
 		}
 	}
+	removed := false
 	for _, name := range remove {
 		key := strings.ToLower(name)
 		if _, exists := target[key]; exists {
@@ -167,18 +192,22 @@ func (s *Store) update(registry bool, enabled *bool, add, remove []string) (int,
 			if registry {
 				delete(next.names, key)
 			}
+			removed = true
 			changed++
 		}
 	}
 	if changed == 0 {
 		return 0, nil
 	}
-	next.sort()
+	if removed {
+		next.keys = filterKeys(next.keys, next.names)
+		next.registeredKeys = filterKeys(next.registeredKeys, next.registered)
+	}
 	players := make([]string, 0, len(next.keys))
 	for _, key := range next.keys {
 		players = append(players, next.names[key])
 	}
-	registered := make([]string, 0, len(next.registered))
+	registered := make([]string, 0, len(next.registeredKeys))
 	for _, key := range next.registeredKeys {
 		registered = append(registered, next.registered[key])
 	}
@@ -222,24 +251,51 @@ type Page struct {
 	Whitelisted []string `json:"whitelisted"`
 }
 
-func (s *Store) List(query string, page int) Page        { return s.list(query, page, false) }
-func (s *Store) ListPlayers(query string, page int) Page { return s.list(query, page, true) }
+func (s *Store) List(query string, page int) Page        { return s.list(query, page, false, nil) }
+func (s *Store) ListPlayers(query string, page int) Page { return s.list(query, page, true, nil) }
 
-func (s *Store) list(query string, page int, registry bool) Page {
-	const pageSize = 50
+// ListPlayersForWhitelist places players not yet in the whitelist first (newest first)
+// and already-whitelisted players at the end.
+func (s *Store) ListPlayersForWhitelist(query string, page int) Page {
 	p := s.current.Load()
+	return listFromPolicy(p, query, page, true, func(key string) bool {
+		_, ok := p.names[key]
+		return ok
+	})
+}
+
+// ListPlayersPrioritized places selectable players first (newest first) and
+// players for which unavailable(lowerKey) is true at the end.
+func (s *Store) ListPlayersPrioritized(query string, page int, unavailable func(lowerKey string) bool) Page {
+	return s.list(query, page, true, unavailable)
+}
+
+func (s *Store) list(query string, page int, registry bool, unavailable func(lowerKey string) bool) Page {
+	return listFromPolicy(s.current.Load(), query, page, registry, unavailable)
+}
+
+func listFromPolicy(p *policy, query string, page int, registry bool, unavailable func(lowerKey string) bool) Page {
+	const pageSize = 50
 	names, keys := p.names, p.keys
 	if registry {
 		names = p.registered
 		keys = p.registeredKeys
 	}
 	query = strings.ToLower(query)
-	matched := make([]string, 0)
-	for _, key := range keys {
-		if strings.Contains(key, query) {
-			matched = append(matched, key)
+	available := make([]string, 0)
+	disabled := make([]string, 0)
+	for i := len(keys) - 1; i >= 0; i-- {
+		key := keys[i]
+		if !strings.Contains(key, query) {
+			continue
+		}
+		if unavailable != nil && unavailable(key) {
+			disabled = append(disabled, key)
+		} else {
+			available = append(available, key)
 		}
 	}
+	matched := append(available, disabled...)
 	pages := (len(matched) + pageSize - 1) / pageSize
 	if pages < 1 {
 		pages = 1

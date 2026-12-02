@@ -1632,8 +1632,60 @@ select:focus {
 .form-field:has(#f-cert),
 .form-field:has(#f-key),
 .form-field:has(#f-motd),
-.form-field:has(#f-rewrite) {
+.form-field:has(#f-rewrite),
+.proxy-quick-wrap,
+.form-row-even {
   grid-column: 1 / -1;
+}
+
+.form-row-even {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.form-field.proxy-quick-wrap input {
+  border-style: dashed;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12.5px;
+}
+
+.form-field.proxy-quick-wrap input:focus {
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--input-bg-focus);
+}
+
+.proxy-quick-status {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.proxy-quick-status.is-ok {
+  color: var(--success-text);
+  font-weight: 550;
+}
+
+.proxy-quick-status.is-error {
+  color: var(--danger-text);
+}
+
+.form-field input.autofilled {
+  animation: field-flash 0.8s ease;
+}
+
+@keyframes field-flash {
+  0% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 #editor-dialog .dialog-actions {
@@ -1644,6 +1696,98 @@ select:focus {
 
 #editor-error {
   margin: 16px 0 0;
+}
+
+/* Random 1-to-1 binding modal */
+.random-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.random-summary > div {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.random-summary dt {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 5px;
+}
+
+.random-summary dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.random-section {
+  display: grid;
+  gap: 9px;
+}
+
+.random-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.random-tools {
+  display: flex;
+  gap: 6px;
+}
+
+.random-tools .button {
+  min-height: 28px;
+  padding: 3px 9px;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.random-player-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.random-player-chip {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+}
+
+.random-player-chip.is-muted {
+  background: var(--badge-bg);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.random-outbound-list {
+  max-height: 210px;
+}
+
+.random-outbound-name {
+  font-weight: 580;
 }
 
 @keyframes mote-drift {
@@ -1952,6 +2096,11 @@ select:focus {
 
   fieldset {
     grid-template-columns: minmax(0, 1fr) 105px;
+    gap: 12px;
+  }
+
+  .form-row-even {
+    grid-template-columns: 1fr;
     gap: 12px;
   }
 

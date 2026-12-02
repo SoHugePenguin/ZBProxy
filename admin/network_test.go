@@ -327,3 +327,117 @@ func TestGroupedPlayerRoutesAndExclusiveAssignment(t *testing.T) {
 		t.Fatalf("released player could not be reassigned: %v", err)
 	}
 }
+
+func TestRandomOneToOneBindingAndPrioritizedPlayersAPI(t *testing.T) {
+	m, _, _ := networkFixture(t)
+	state := m.Snapshot()
+	state.Outbounds = []*config.Outbound{
+		{Name: "direct-default", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "direct"}},
+		{Name: "proxy-used", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1081"}},
+		{Name: "proxy-old", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1082"}},
+		{Name: "proxy-new", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1083"}},
+	}
+	state.Services[0].DefaultOutbound = "direct-default"
+	state.PlayerRoutes = []config.PlayerRoute{
+		{Enabled: true, Kind: "name", Players: []string{"BoundPlayer"}, Outbound: "proxy-used"},
+	}
+	if err := m.Save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	store := openTestStore(t)
+	for _, name := range []string{"UnboundOld", "BoundPlayer", "UnboundMid", "UnboundNew"} {
+		if _, err := store.UpdatePlayers([]string{name}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	server, err := NewManagedServer("127.0.0.1:0", "admin", "password", store, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Route picker API returns selectable newest-first and assigned players last.
+	req := httptest.NewRequest("GET", "http://127.0.0.1/api/players?prioritize=route", nil)
+	req.SetBasicAuth("admin", "password")
+	rec := httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("prioritize=route: %d %s", rec.Code, rec.Body.String())
+	}
+	var page Page
+	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	wantPlayers := []string{"UnboundNew", "UnboundMid", "UnboundOld", "BoundPlayer"}
+	if len(page.Players) != len(wantPlayers) || page.Players[0] != "UnboundNew" || page.Players[3] != "BoundPlayer" {
+		t.Fatalf("unexpected prioritized players: got %v, want %v", page.Players, wantPlayers)
+	}
+
+	// Preview endpoint lists unbound players newest-first and unused outbounds newest-first.
+	req = httptest.NewRequest("GET", "http://127.0.0.1/api/routes/random-bind", nil)
+	req.SetBasicAuth("admin", "password")
+	rec = httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	var preview RandomBindPreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.UnboundPlayers) != 3 || preview.UnboundPlayers[0] != "UnboundNew" {
+		t.Fatalf("unexpected unbound players: %+v", preview.UnboundPlayers)
+	}
+	if len(preview.UnusedOutbounds) != 3 || preview.UnusedOutbounds[0].Name != "proxy-new" || !preview.UnusedOutbounds[0].Recommended || preview.UnusedOutbounds[2].Name != "direct-default" || preview.UnusedOutbounds[2].Recommended {
+		t.Fatalf("unexpected unused outbounds: %+v", preview.UnusedOutbounds)
+	}
+
+	// Random bind pairs 2 recommended proxy outbounds 1-to-1 with 2 of the 3 unbound players.
+	body, _ := json.Marshal(RandomBindRequest{
+		Revision:  preview.Revision,
+		Service:   "game",
+		Outbounds: []string{"proxy-new", "proxy-old"},
+	})
+	req = httptest.NewRequest("POST", "http://127.0.0.1/api/routes/random-bind", bytes.NewReader(body))
+	req.SetBasicAuth("admin", "password")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-ZBProxy-Admin", "1")
+	rec = httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("random bind: %d %s", rec.Code, rec.Body.String())
+	}
+	var result RandomBindResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Bindings) != 2 || result.RemainingPlayers != 1 || result.RemainingOutbounds != 0 {
+		t.Fatalf("unexpected random bind result: %+v", result)
+	}
+	usedOut := map[string]bool{}
+	usedPl := map[string]bool{}
+	for _, b := range result.Bindings {
+		if b.Player == "BoundPlayer" || b.Outbound == "proxy-used" || b.Outbound == "direct-default" {
+			t.Fatalf("bound unexpected target: %+v", b)
+		}
+		if usedOut[b.Outbound] || usedPl[b.Player] {
+			t.Fatalf("duplicate 1-to-1 assignment: %+v", result.Bindings)
+		}
+		usedOut[b.Outbound], usedPl[b.Player] = true, true
+	}
+	if len(result.State.PlayerRoutes) != 3 {
+		t.Fatalf("expected 3 total routes, got %d", len(result.State.PlayerRoutes))
+	}
+
+	// Re-submitting an already-used outbound or stale revision fails cleanly.
+	req = httptest.NewRequest("POST", "http://127.0.0.1/api/routes/random-bind", bytes.NewReader(body))
+	req.SetBasicAuth("admin", "password")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-ZBProxy-Admin", "1")
+	rec = httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("stale random bind accepted: %d", rec.Code)
+	}
+}

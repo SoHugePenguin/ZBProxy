@@ -28,7 +28,7 @@ async function initAuth() {
   } catch {}
 }
 // A paged picker keeps selections across searches without loading the whole registry.
-function createPlayerPicker(parent, {selected=[], assigned=new Map(), whitelist=false, onChange=()=>{}}={}) {
+function createPlayerPicker(parent, {selected=[], assigned=new Map(), whitelist=false, prioritize='', excludeRoute=-1, onChange=()=>{}}={}) {
   const selection=new Map(selected.map(name=>[name.toLowerCase(),name]));
   const root=document.createElement('div');root.className='player-picker';
   const search=document.createElement('input');search.type='search';search.name='player-search';search.placeholder='搜索已收录玩家…';search.setAttribute('aria-label','搜索已收录玩家');search.maxLength=16;
@@ -52,17 +52,24 @@ function createPlayerPicker(parent, {selected=[], assigned=new Map(), whitelist=
   async function loadPage(target=1){
     const current=++request;previous.disabled=next.disabled=selectPage.disabled=true;list.textContent='正在读取玩家…';available=[];
     try{
-      const data=await api(`/api/players?page=${target}&q=${encodeURIComponent(search.value.trim())}`);if(current!==request)return;
+      const query=new URLSearchParams({page:String(target),q:search.value.trim()});
+      const mode=prioritize||(whitelist?'whitelist':'');
+      if(mode)query.set('prioritize',mode);
+      if(mode==='route'&&excludeRoute>=0)query.set('exclude_route',String(excludeRoute));
+      const data=await api(`/api/players?${query}`);if(current!==request)return;
       page=data.page;pages=data.pages;pageText.textContent=`${page} / ${pages}`;list.replaceChildren();
       const members=new Set(data.whitelisted.map(name=>name.toLowerCase()));
+      const selectableNodes=[],disabledNodes=[];
       for(const name of data.players){
         const key=name.toLowerCase(),reason=whitelist&&members.has(key)?'已在白名单':assigned.get(key);
         const label=document.createElement('label');label.className='picker-option';
         const input=document.createElement('input');input.type='checkbox';input.name='selected-players';input.value=name;input.disabled=!!reason;input.checked=selection.has(key);
         const text=document.createElement('span');text.textContent=name;label.append(input,text);
-        if(reason){const note=document.createElement('small');note.textContent=reason;label.append(note);}else available.push(name);
-        input.addEventListener('change',()=>{if(input.checked)selection.set(key,name);else selection.delete(key);changed();});list.append(label);
+        if(reason){const note=document.createElement('small');note.textContent=reason;label.append(note);disabledNodes.push(label);}
+        else{available.push(name);selectableNodes.push(label);}
+        input.addEventListener('change',()=>{if(input.checked)selection.set(key,name);else selection.delete(key);changed();});
       }
+      list.append(...selectableNodes,...disabledNodes);
       if(!data.players.length)list.textContent=search.value?'没有匹配的已收录玩家。':'暂无已收录玩家，请先到“玩家收录”添加。';
       previous.disabled=page<=1;next.disabled=page>=pages;selectPage.disabled=!available.length;
     }catch(error){if(current!==request)return;list.textContent=error.message;const retry=document.createElement('button');retry.type='button';retry.className='button secondary compact';retry.textContent='重试';retry.addEventListener('click',()=>loadPage(target));list.append(retry);}

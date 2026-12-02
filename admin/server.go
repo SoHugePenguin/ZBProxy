@@ -223,10 +223,12 @@ func NewManagedServer(address, username, password string, store *Store, manager 
 			}
 			if manager != nil && r.URL.Path == "/api/sessions" {
 				manager.serveSessions(w, r)
+			} else if manager != nil && r.URL.Path == "/api/routes/random-bind" {
+				manager.serveRandomBind(w, r, store)
 			} else if manager != nil && (r.URL.Path == "/api/network" || r.URL.Path == "/api/probe") {
 				manager.ServeHTTP(w, r)
 			} else {
-				serveAPI(w, r, store)
+				serveAPI(w, r, store, manager)
 			}
 			return
 		}
@@ -366,17 +368,36 @@ func decode(w http.ResponseWriter, r *http.Request, value any) error {
 	return nil
 }
 
-func serveAPI(w http.ResponseWriter, r *http.Request, s *Store) {
+func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *NetworkManager) {
 	var enabled *bool
 	var add, remove []string
 	registry := r.URL.Path == "/api/players"
 	switch {
 	case (registry || r.URL.Path == "/api/whitelist") && r.Method == http.MethodGet:
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		q := r.URL.Query().Get("q")
 		if registry {
-			jsonResponse(w, http.StatusOK, s.ListPlayers(r.URL.Query().Get("q"), page))
+			switch r.URL.Query().Get("prioritize") {
+			case "whitelist":
+				jsonResponse(w, http.StatusOK, s.ListPlayersForWhitelist(q, page))
+			case "route":
+				if manager != nil {
+					exclude := -1
+					if raw := r.URL.Query().Get("exclude_route"); raw != "" {
+						if parsed, err := strconv.Atoi(raw); err == nil {
+							exclude = parsed
+						}
+					}
+					assigned := manager.AssignedPlayerKeys(exclude)
+					jsonResponse(w, http.StatusOK, s.ListPlayersPrioritized(q, page, func(key string) bool { return assigned[key] }))
+				} else {
+					jsonResponse(w, http.StatusOK, s.ListPlayers(q, page))
+				}
+			default:
+				jsonResponse(w, http.StatusOK, s.ListPlayers(q, page))
+			}
 		} else {
-			jsonResponse(w, http.StatusOK, s.List(r.URL.Query().Get("q"), page))
+			jsonResponse(w, http.StatusOK, s.List(q, page))
 		}
 		return
 	case r.URL.Path == "/api/whitelist" && r.Method == http.MethodPut:

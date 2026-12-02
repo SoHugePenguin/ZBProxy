@@ -201,3 +201,44 @@ func TestLegacyWhitelistMigration(t *testing.T) {
 		t.Fatal("split lists were lost on restart")
 	}
 }
+
+func TestPlayerRecencyAndAvailabilityOrdering(t *testing.T) {
+	s := openTestStore(t)
+	for _, batch := range [][]string{{"Older1"}, {"Older2"}, {"Recent1"}, {"Recent2"}} {
+		if _, err := s.UpdatePlayers(batch, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := s.ListPlayers("", 1).Players
+	want := []string{"Recent2", "Recent1", "Older2", "Older1"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("newest-first order: got %v, want %v", got, want)
+	}
+
+	// Order persists across restart.
+	reopened, err := OpenStore(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got = reopened.ListPlayers("", 1).Players; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("order after restart: got %v, want %v", got, want)
+	}
+
+	// Whitelist picker puts non-whitelisted newest-first, already-whitelisted last.
+	if _, err := reopened.Update(nil, []string{"Recent2", "Older2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	gotWL := reopened.ListPlayersForWhitelist("", 1).Players
+	wantWL := []string{"Recent1", "Older1", "Recent2", "Older2"}
+	if fmt.Sprint(gotWL) != fmt.Sprint(wantWL) {
+		t.Fatalf("whitelist picker order: got %v, want %v", gotWL, wantWL)
+	}
+
+	// Route picker puts unassigned newest-first and assigned players last.
+	assigned := map[string]bool{"recent2": true, "older1": true}
+	gotRoute := reopened.ListPlayersPrioritized("", 1, func(k string) bool { return assigned[k] }).Players
+	wantRoute := []string{"Recent1", "Older2", "Recent2", "Older1"}
+	if fmt.Sprint(gotRoute) != fmt.Sprint(wantRoute) {
+		t.Fatalf("route picker order: got %v, want %v", gotRoute, wantRoute)
+	}
+}

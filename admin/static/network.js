@@ -9,6 +9,59 @@ function action(name, title, callback, danger = false) { const b = document.crea
 function cell(text, className = '') { const td = document.createElement('td'); td.textContent = text; td.className = className; return td; }
 function hostPort(address, port) { return `${address.includes(':') ? `[${address}]` : address}:${port}`; }
 function splitAddress(value) { const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(value || ''); return match ? [match[1] || match[2], match[3]] : ['', '']; }
+function parseProxyLine(raw) {
+  let text = (raw || '').trim();
+  if (!text) return null;
+  let type = '', hasScheme = false;
+  const scheme = /^(socks5|socks4a|socks4|socks|http|https):\/\/(.+)$/i.exec(text);
+  if (scheme) {
+    hasScheme = true;
+    const proto = scheme[1].toLowerCase();
+    type = proto === 'socks' ? 'socks5' : proto === 'https' ? 'http' : proto;
+    text = scheme[2].replace(/\/.*$/, '');
+  }
+  const decodePart = value => { if (!hasScheme) return value; try { return decodeURIComponent(value); } catch { return value; } };
+  const validPort = value => /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
+  const parseHostPort = input => {
+    const match = /^(?:\[([^\]]+)\]|([^:\s]+)):(\d+)$/.exec(input.trim());
+    if (!match || !validPort(match[3])) return null;
+    const host = (match[1] || match[2]).trim();
+    return host ? {host, port: Number(match[3])} : null;
+  };
+  const at = text.lastIndexOf('@');
+  if (at >= 0) {
+    const hp = parseHostPort(text.slice(at + 1));
+    if (!hp) return {error: '代理地址或端口无效（端口需为 1–65535）'};
+    const creds = text.slice(0, at), colon = creds.indexOf(':');
+    const username = decodePart(colon < 0 ? creds : creds.slice(0, colon));
+    const password = colon < 0 ? '' : decodePart(creds.slice(colon + 1));
+    return {type, host: hp.host, port: hp.port, username, password};
+  }
+  const normalized = text.includes(':') ? text : text.replace(/：/g, ':');
+  if (normalized.startsWith('[')) {
+    const match = /^\[([^\]]+)\]:(\d+)(?::(.*))?$/.exec(normalized);
+    if (!match || !validPort(match[2])) return {error: 'IPv6 代理格式无效，示例：[2001:db8::1]:5775:用户名:密码'};
+    if (match[3] === undefined) return {type, host: match[1].trim(), port: Number(match[2]), username: '', password: ''};
+    const sep = match[3].indexOf(':');
+    if (sep < 0) return {error: '格式不完整：需要 IP:端口 或 IP:端口:用户名:密码'};
+    return {type, host: match[1].trim(), port: Number(match[2]), username: match[3].slice(0, sep), password: match[3].slice(sep + 1)};
+  }
+  const first = normalized.indexOf(':');
+  if (first < 0) return {error: '请使用 IP:端口:用户名:密码 格式（例如 82.108.66.136:5775:user:pass）'};
+  const host = normalized.slice(0, first).trim(), rest = normalized.slice(first + 1);
+  if (!host || /\s/.test(host)) return {error: '代理地址格式无效'};
+  const second = rest.indexOf(':');
+  if (second < 0) {
+    const portStr = rest.trim();
+    if (!validPort(portStr)) return {error: '代理端口无效（需为 1–65535）'};
+    return {type, host, port: Number(portStr), username: '', password: ''};
+  }
+  const portStr = rest.slice(0, second).trim();
+  if (!validPort(portStr)) return {error: '代理端口无效（需为 1–65535）'};
+  const auth = rest.slice(second + 1), third = auth.indexOf(':');
+  if (third < 0) return {error: '格式不完整：需要 IP:端口 或 IP:端口:用户名:密码'};
+  return {type, host, port: Number(portStr), username: auth.slice(0, third), password: auth.slice(third + 1)};
+}
 const proxyName = value => ({'':'直连', direct:'直连', socks:'SOCKS5', socks5:'SOCKS5', socks4:'SOCKS4', socks4a:'SOCKS4a', http:'HTTP CONNECT'})[value || ''] || value;
 function setView(view) {
   networkView = view;
@@ -27,7 +80,8 @@ function renderNetwork() {
   if (['players','whitelist','monitor'].includes(networkView)) return;
   $('network-title').textContent = labels[networkView][0]; $('network-add-label').textContent = labels[networkView][1];
   $('probe-all').hidden = $('probe-mode-label').hidden = networkView !== 'outbounds';
-  $('network-add').disabled = !networkState || savingNetwork; $('probe-all').disabled = !networkState || testingAll;
+  $('random-bind').hidden = networkView !== 'routes';
+  $('network-add').disabled = !networkState || savingNetwork; $('probe-all').disabled = !networkState || testingAll; $('random-bind').disabled = !networkState || savingNetwork;
   if (!networkState) return;
   $('outbound-count').textContent = networkState.outbounds.length; $('revision-label').textContent = `配置版本 ${networkState.revision}`;
   const heads = {outbounds:['名称','目标服务器','代理','认证','最近测试','操作'], services:['名称','监听地址','默认出口','传输','操作'], routes:['玩家','匹配方式','入口','指定出口','状态','操作']};
@@ -82,18 +136,89 @@ async function openEditor(kind, index = -1) {
   }
   const key = kind === 'routes' ? 'player_routes' : kind, original = index < 0 ? null : networkState[key][index];
   $('editor-title').textContent = `${original ? '编辑' : '添加'}${kind === 'outbounds' ? '出口' : kind === 'services' ? '入口' : '分流规则'}`;
+  $('editor-save-label').textContent = '保存并生效';
+  $('editor-save').disabled = false;
   const parent = $('editor-fields'); parent.replaceChildren(); $('editor-error').hidden = true;
-  const choices = networkState.outbounds.map(out => [out.Name, out.Name]).concat([['RESET','拒绝连接 (RESET)'],['REJECT','拒绝连接 (REJECT)']]);
+  const newestOutbounds = [...networkState.outbounds].reverse();
+  const choices = newestOutbounds.map(out => [out.Name, out.Name]).concat([['RESET','拒绝连接 (RESET)'],['REJECT','拒绝连接 (REJECT)']]);
   if (kind === 'outbounds') {
     const item = original || {TargetAddress:'mc.hypixel.net', TargetPort:25565}, p = item.ProxyOptions || {};
+    const defaultProxyType = original ? (p.Type || 'direct') : 'socks5';
     field(parent, '出口名称', 'f-name', 'text', item.Name, {required:true, maxlength:128}); $('f-name').readOnly = !!original;
     const target = group(parent, '目标服务器'); field(target, '服务器地址', 'f-target', 'text', item.TargetAddress, {required:true}); field(target, '端口', 'f-port', 'number', item.TargetPort, {required:true,min:1,max:65535});
-    const proxyType = field(parent, '连接方式', 'f-proxy-type', 'select', p.Type || 'direct', {choices:[['direct','直连'],['socks5','SOCKS5'],['http','HTTP CONNECT'],['socks4','SOCKS4'],['socks4a','SOCKS4a']].concat(p.Type === 'socks' ? [['socks','SOCKS5（原配置）']] : [])});
+    const proxyType = field(parent, '连接方式', 'f-proxy-type', 'select', defaultProxyType, {choices:[['socks5','SOCKS5'],['direct','直连'],['http','HTTP CONNECT'],['socks4','SOCKS4'],['socks4a','SOCKS4a']].concat(p.Type === 'socks' ? [['socks','SOCKS5（原配置）']] : [])});
     const proxy = group(parent, '上游代理'), [host, port] = splitAddress(p.Address);
-    field(proxy, '代理地址', 'f-proxy-host', 'text', host); field(proxy, '代理端口', 'f-proxy-port', 'number', port, {min:1,max:65535});
-    field(proxy, '用户名', 'f-user', 'text', p.Username, {autocomplete:'off'}); field(proxy, networkState.proxy_passwords?.[item.Name] ? '密码（已设置，留空保留）' : '密码', 'f-password', 'password', '', {autocomplete:'new-password'});
-    field(proxy, '网络', 'f-network', 'select', p.Network || 'tcp', {choices:[['tcp','自动'],['tcp4','IPv4'],['tcp6','IPv6']]}); field(proxy, '清除已保存密码', 'f-clear-password', 'checkbox', false);
-    const update = () => { proxy.hidden = proxyType.value === 'direct'; $('f-proxy-host').required = $('f-proxy-port').required = !proxy.hidden; }; proxyType.addEventListener('change', update); update();
+    const quickWrap = document.createElement('div'); quickWrap.className = 'form-field proxy-quick-wrap';
+    const quickLabel = document.createElement('label'); quickLabel.htmlFor = 'f-proxy-quick'; quickLabel.textContent = '单行快捷导入（自动识别）';
+    const quickInput = document.createElement('input'); quickInput.id = 'f-proxy-quick'; quickInput.type = 'text'; quickInput.placeholder = '粘贴 82.108.66.136:5775:用户名:密码，自动拆分填入下方'; quickInput.autocomplete = 'off'; quickInput.spellcheck = false;
+    const quickStatus = document.createElement('div'); quickStatus.id = 'f-proxy-quick-status'; quickStatus.className = 'proxy-quick-status'; quickStatus.setAttribute('role', 'status'); quickStatus.setAttribute('aria-live', 'polite'); quickStatus.textContent = '支持 IP:端口:用户名:密码、IP:端口 或 socks5:// 链接，也可直接粘贴到代理地址框';
+    quickWrap.append(quickLabel, quickInput, quickStatus); proxy.append(quickWrap);
+    const hostInput = field(proxy, '代理地址', 'f-proxy-host', 'text', host, {placeholder:'例如 82.108.66.136'});
+    const portInput = field(proxy, '代理端口', 'f-proxy-port', 'number', port, {min:1,max:65535,placeholder:'5775'});
+    const authRow = document.createElement('div'); authRow.className = 'form-row-even';
+    const userInput = field(authRow, '用户名', 'f-user', 'text', p.Username, {autocomplete:'off'});
+    const hasSavedPassword = !!(original && networkState.proxy_passwords?.[item.Name]);
+    const passInput = field(authRow, hasSavedPassword ? '密码（已设置，留空保留）' : '密码', 'f-password', 'password', '', {autocomplete:'new-password'});
+    proxy.append(authRow);
+    field(proxy, '网络', 'f-network', 'select', p.Network || 'tcp', {choices:[['tcp','自动'],['tcp4','IPv4'],['tcp6','IPv6']]});
+    const clearPass = field(proxy, '清除已保存密码', 'f-clear-password', 'checkbox', false);
+    if (!hasSavedPassword) clearPass.closest('.form-field').hidden = true;
+    const update = () => { proxy.hidden = proxyType.value === 'direct'; hostInput.required = portInput.required = !proxy.hidden; };
+    const flashFilled = inputs => inputs.forEach(el => { el.classList.remove('autofilled'); void el.offsetWidth; el.classList.add('autofilled'); });
+    const applyProxyLine = (raw, fromHost = false) => {
+      const text = raw.trim();
+      if (!text) {
+        quickStatus.className = 'proxy-quick-status';
+        quickStatus.textContent = '支持 IP:端口:用户名:密码、IP:端口 或 socks5:// 链接，也可直接粘贴到代理地址框';
+        return false;
+      }
+      const parsed = parseProxyLine(text);
+      if (!parsed || parsed.error) {
+        if (!fromHost) {
+          quickStatus.className = 'proxy-quick-status is-error';
+          quickStatus.textContent = parsed?.error || '无法识别格式，请使用 IP:端口:用户名:密码';
+        }
+        return false;
+      }
+      if (parsed.type) proxyType.value = parsed.type;
+      else if (proxyType.value === 'direct') proxyType.value = 'socks5';
+      update();
+      hostInput.value = parsed.host;
+      portInput.value = String(parsed.port);
+      userInput.value = parsed.username;
+      passInput.value = parsed.password;
+      if (parsed.password) clearPass.checked = false;
+      const filled = [hostInput, portInput];
+      if (parsed.username) filled.push(userInput);
+      if (parsed.password) filled.push(passInput);
+      flashFilled(filled);
+      const authSummary = parsed.username || parsed.password
+        ? ` · 用户名 ${parsed.username || '空'} · 密码已填入（${parsed.password.length} 位）`
+        : '（无认证信息）';
+      quickStatus.className = 'proxy-quick-status is-ok';
+      quickStatus.textContent = `✓ 已自动填入 ${hostPort(parsed.host, parsed.port)}${authSummary}`;
+      return true;
+    };
+    quickInput.addEventListener('input', () => applyProxyLine(quickInput.value, false));
+    quickInput.addEventListener('paste', event => {
+      const pasted = event.clipboardData?.getData('text') || '';
+      if (!pasted.trim()) return;
+      event.preventDefault();
+      const firstLine = pasted.trim().split(/\r?\n/)[0].trim();
+      quickInput.value = firstLine;
+      applyProxyLine(firstLine, false);
+    });
+    hostInput.addEventListener('paste', event => {
+      const pasted = (event.clipboardData?.getData('text') || '').trim().split(/\r?\n/)[0].trim();
+      if (!pasted || (!pasted.includes(':') && !pasted.includes('：') && !pasted.includes('@'))) return;
+      const parsed = parseProxyLine(pasted);
+      if (parsed && !parsed.error) {
+        event.preventDefault();
+        quickInput.value = pasted;
+        applyProxyLine(pasted, true);
+      }
+    });
+    proxyType.addEventListener('change', update); update();
     const mc = group(parent, 'Minecraft'); field(mc, 'MOTD 描述', 'f-motd', 'text', item.Minecraft?.MotdDescription || ''); field(mc, '握手服务器名', 'f-rewrite', 'text', item.Minecraft?.RewrittenHostname || '', {placeholder:'默认使用目标服务器地址'});
   } else if (kind === 'services') {
     const item = original || {Bind:'0.0.0.0',Listen:25565}, enc = item.Encryption || {};
@@ -109,14 +234,25 @@ async function openEditor(kind, index = -1) {
       field(parent, 'UUID（旧规则）', 'f-value', 'text', item.Value, {required:true,autocomplete:'off'});
     } else {
       const label = document.createElement('h2'); label.textContent = '选择玩家'; parent.append(label);
-      const hint = document.createElement('p'); hint.className = 'field-help'; hint.textContent = '从已收录玩家中多选。同一玩家只能加入一条分流规则，停用规则也保留占用。'; parent.append(hint);
+      const hint = document.createElement('p'); hint.className = 'field-help'; hint.textContent = '可选玩家按最近收录优先排列，已分配玩家排在最后。同一玩家只能加入一条分流规则。'; parent.append(hint);
       const assigned = new Map();
       networkState.player_routes.forEach((rule, i) => { if (i !== index) for (const name of routePlayers(rule)) assigned.set(name.toLowerCase(), `已分配：${rule.Outbound}${rule.Enabled ? '' : '（停用）'}`); });
       const picker = document.createElement('div'); parent.append(picker);
-      routePicker = createPlayerPicker(picker, {selected:routePlayers(item),assigned});
+      routePicker = createPlayerPicker(picker, {selected:routePlayers(item),assigned,prioritize:'route',excludeRoute:index});
     }
+    const usedByOutbound = new Map();
+    networkState.player_routes.forEach((rule, i) => {
+      if (i === index) return;
+      const count = rule.Kind === 'uuid' ? 1 : routePlayers(rule).length;
+      usedByOutbound.set(rule.Outbound, (usedByOutbound.get(rule.Outbound) || 0) + count);
+    });
+    const routeOutboundChoices = newestOutbounds.map(out => {
+      const used = usedByOutbound.get(out.Name) || 0;
+      return [out.Name, used ? `${out.Name}（已绑 ${used} 人）` : out.Name];
+    }).concat([['RESET','拒绝连接 (RESET)'],['REJECT','拒绝连接 (REJECT)']]);
+    const preferredOutbound = original ? item.Outbound : (newestOutbounds.find(out => !usedByOutbound.has(out.Name))?.Name || choices[0]?.[0]);
     field(parent, '入口', 'f-service', 'select', item.Service, {choices:[['','全部入口'],...networkState.services.map(inbound => [inbound.Name,`${inbound.Name} · ${inbound.Listen}`])]});
-    field(parent, '指定出口', 'f-outbound', 'select', item.Outbound || choices[0]?.[0], {choices,required:true}); field(parent, '启用规则', 'f-enabled', 'checkbox', item.Enabled);
+    field(parent, '指定出口', 'f-outbound', 'select', preferredOutbound, {choices:routeOutboundChoices,required:true}); field(parent, '启用规则', 'f-enabled', 'checkbox', item.Enabled);
   }
   $('editor-form').onsubmit = async event => {
     event.preventDefault(); if (savingNetwork) return;
@@ -159,7 +295,177 @@ async function probe(name, mode = $('probe-mode').value) {
   catch (error) { notice(`${name}：${error.message}`,true); }
   finally { runningProbes.delete(name); $('network-status').textContent = runningProbes.size ? '线路测试中…' : '测试完成'; renderNetwork(); }
 }
+async function openRandomBindDialog() {
+  if (!networkState || savingNetwork) return;
+  let preview;
+  try {
+    const [fresh, data] = await Promise.all([api('/api/network'), api('/api/routes/random-bind')]);
+    networkState = fresh;
+    renderNetwork();
+    preview = data;
+  } catch (error) {
+    notice(error.message, true);
+    return;
+  }
+  $('editor-title').textContent = '随机一对一绑定';
+  const parent = $('editor-fields'); parent.replaceChildren(); $('editor-error').hidden = true;
+
+  const intro = document.createElement('p');
+  intro.className = 'field-help';
+  intro.textContent = '将尚未绑定分流的已收录玩家，随机一对一分配给未被任何规则使用的空闲出口（一个出口绑定一位玩家）。';
+  parent.append(intro);
+
+  const summary = document.createElement('dl');
+  summary.className = 'random-summary';
+  const makeStat = (label, value) => {
+    const box = document.createElement('div'), dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label; dd.textContent = value; box.append(dt, dd); summary.append(box); return dd;
+  };
+  const statPlayers = makeStat('待绑定玩家', `${preview.unbound_players.length} 位`);
+  const statOutbounds = makeStat('已选空闲出口', '0 个');
+  const statPairs = makeStat('预计新增绑定', '0 组');
+  parent.append(summary);
+
+  const serviceSelect = field(parent, '适用入口', 'f-random-service', 'select', '', {
+    choices: [['', '全部入口'], ...networkState.services.map(inbound => [inbound.Name, `${inbound.Name} · ${inbound.Listen}`])]
+  });
+
+  const playersBox = document.createElement('div');
+  playersBox.className = 'random-section';
+  const playersHead = document.createElement('div');
+  playersHead.className = 'random-section-head';
+  const playersTitle = document.createElement('span');
+  playersTitle.textContent = `未绑定收录玩家（${preview.unbound_players.length}）`;
+  playersHead.append(playersTitle);
+  playersBox.append(playersHead);
+  if (preview.unbound_players.length) {
+    const chips = document.createElement('div');
+    chips.className = 'random-player-chips';
+    const visible = preview.unbound_players.slice(0, 24);
+    for (const name of visible) {
+      const tag = document.createElement('span');
+      tag.className = 'random-player-chip';
+      tag.textContent = name;
+      chips.append(tag);
+    }
+    if (preview.unbound_players.length > visible.length) {
+      const more = document.createElement('span');
+      more.className = 'random-player-chip is-muted';
+      more.textContent = `+${preview.unbound_players.length - visible.length} 位`;
+      chips.append(more);
+    }
+    playersBox.append(chips);
+  } else {
+    const emptyNote = document.createElement('p');
+    emptyNote.className = 'field-help';
+    emptyNote.textContent = '所有已收录玩家均已分配分流出口，可先到“玩家收录”添加新玩家。';
+    playersBox.append(emptyNote);
+  }
+  parent.append(playersBox);
+
+  const selectedOutbounds = new Set(preview.unused_outbounds.filter(o => o.recommended).map(o => o.name));
+  const outBox = document.createElement('div');
+  outBox.className = 'random-section';
+  const outHead = document.createElement('div');
+  outHead.className = 'random-section-head';
+  const outTitle = document.createElement('span');
+  outTitle.textContent = `可用空闲出口（${preview.unused_outbounds.length}）`;
+  const outTools = document.createElement('div');
+  outTools.className = 'random-tools';
+  const selectRec = document.createElement('button');
+  selectRec.type = 'button'; selectRec.className = 'button secondary compact'; selectRec.textContent = '仅选代理出口';
+  const selectAll = document.createElement('button');
+  selectAll.type = 'button'; selectAll.className = 'button secondary compact'; selectAll.textContent = '全选空闲';
+  outTools.append(selectRec, selectAll);
+  outHead.append(outTitle, outTools);
+  outBox.append(outHead);
+
+  const outList = document.createElement('div');
+  outList.className = 'picker-list random-outbound-list';
+  const syncRandomState = () => {
+    const pairs = Math.min(preview.unbound_players.length, selectedOutbounds.size);
+    statPlayers.textContent = `${preview.unbound_players.length} 位`;
+    statOutbounds.textContent = `${selectedOutbounds.size} 个`;
+    statPairs.textContent = `${pairs} 组`;
+    $('editor-save-label').textContent = pairs ? `立即随机绑定（${pairs} 组）` : '暂无可绑定项';
+    $('editor-save').disabled = pairs === 0 || savingNetwork;
+    outList.querySelectorAll('input[type="checkbox"]').forEach(cb => { cb.checked = selectedOutbounds.has(cb.value); });
+  };
+
+  if (preview.unused_outbounds.length) {
+    for (const item of preview.unused_outbounds) {
+      const label = document.createElement('label');
+      label.className = 'picker-option random-outbound-option';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = item.name; cb.checked = selectedOutbounds.has(item.name);
+      cb.addEventListener('change', () => {
+        if (cb.checked) selectedOutbounds.add(item.name); else selectedOutbounds.delete(item.name);
+        syncRandomState();
+      });
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'random-outbound-name';
+      nameSpan.textContent = item.name;
+      label.append(cb, nameSpan);
+      const tags = [];
+      if (item.is_default) tags.push('入口默认');
+      tags.push(proxyName(item.proxy_type));
+      const meta = document.createElement('small');
+      meta.textContent = `${tags.join(' · ')}${item.proxy_address ? ` · ${item.proxy_address}` : ''}`;
+      label.append(meta);
+      outList.append(label);
+    }
+  } else {
+    outList.textContent = '当前没有空闲的分流出口，请先在“出口线路”中添加新出口。';
+    selectRec.disabled = selectAll.disabled = true;
+  }
+  selectRec.addEventListener('click', () => {
+    selectedOutbounds.clear();
+    preview.unused_outbounds.filter(o => o.recommended).forEach(o => selectedOutbounds.add(o.name));
+    syncRandomState();
+  });
+  selectAll.addEventListener('click', () => {
+    preview.unused_outbounds.forEach(o => selectedOutbounds.add(o.name));
+    syncRandomState();
+  });
+  outBox.append(outList);
+  parent.append(outBox);
+  syncRandomState();
+
+  $('editor-form').onsubmit = async event => {
+    event.preventDefault();
+    if (savingNetwork || !selectedOutbounds.size || !preview.unbound_players.length) return;
+    savingNetwork = true;
+    $('editor-save').disabled = true; $('editor-cancel').disabled = $('editor-close').disabled = true; $('editor-error').hidden = true;
+    try {
+      const result = await api('/api/routes/random-bind', 'POST', {
+        revision: preview.revision,
+        service: serviceSelect.value,
+        outbounds: [...selectedOutbounds]
+      });
+      networkState = result.state;
+      probeResults.clear(); renderProbes(); renderNetwork();
+      $('editor-dialog').close();
+      const pairsPreview = result.bindings.slice(0, 4).map(b => `${b.player} → ${b.outbound}`).join('、');
+      const more = result.bindings.length > 4 ? ` 等 ${result.bindings.length} 组` : '';
+      const leftover = result.remaining_players > 0
+        ? `（另有 ${result.remaining_players} 位玩家暂无空闲出口）`
+        : result.remaining_outbounds > 0
+          ? `（剩余 ${result.remaining_outbounds} 个空闲出口）`
+          : '';
+      notice(`已完成随机绑定：新增 ${result.bindings.length} 条一对一规则（${pairsPreview}${more}）${leftover}`);
+    } catch (error) {
+      $('editor-error').textContent = error.message; $('editor-error').hidden = false;
+    } finally {
+      savingNetwork = false;
+      $('editor-cancel').disabled = $('editor-close').disabled = false;
+      syncRandomState();
+      renderNetwork();
+    }
+  };
+  $('editor-dialog').showModal();
+}
 $('network-add').addEventListener('click', () => openEditor(networkView));
+$('random-bind').addEventListener('click', openRandomBindDialog);
 document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
 $('editor-close').addEventListener('click', () => $('editor-dialog').close()); $('editor-cancel').addEventListener('click', () => $('editor-dialog').close());
 $('editor-dialog').addEventListener('cancel', event => { if (savingNetwork) event.preventDefault(); });

@@ -3,11 +3,13 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/fsnotify/fsnotify"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -88,6 +90,10 @@ func importServiceDefaults(c *config.Root) {
 func (m *NetworkManager) Snapshot() NetworkState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.snapshotLocked()
+}
+
+func (m *NetworkManager) snapshotLocked() NetworkState {
 	c := cloneRoot(m.current)
 	state := NetworkState{Revision: m.revision, Services: c.Services, Outbounds: c.Outbounds, PlayerRoutes: c.Router.PlayerRoutes, ProxyPasswords: map[string]bool{}, EncryptionPasswords: map[string]bool{}}
 	if state.Services == nil {
@@ -124,6 +130,10 @@ func contains(values []string, value string) bool {
 func (m *NetworkManager) Save(state NetworkState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.saveLocked(state)
+}
+
+func (m *NetworkManager) saveLocked(state NetworkState) error {
 	if state.Revision != m.revision {
 		return errors.New("配置已被其他页面修改，请刷新后重试")
 	}
@@ -366,6 +376,281 @@ func (m *NetworkManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, 200, result)
 	default:
 		jsonResponse(w, 404, map[string]string{"error": "接口不存在或请求方法不支持"})
+	}
+}
+
+type UnusedOutboundInfo struct {
+	Name         string `json:"name"`
+	Target       string `json:"target"`
+	ProxyType    string `json:"proxy_type"`
+	ProxyAddress string `json:"proxy_address,omitempty"`
+	IsDirect     bool   `json:"is_direct"`
+	IsDefault    bool   `json:"is_default"`
+	Recommended  bool   `json:"recommended"`
+}
+
+type RandomBindPreview struct {
+	Revision        uint64               `json:"revision"`
+	UnboundPlayers  []string             `json:"unbound_players"`
+	UnusedOutbounds []UnusedOutboundInfo `json:"unused_outbounds"`
+}
+
+type RandomBindRequest struct {
+	Revision  uint64   `json:"revision"`
+	Service   string   `json:"service"`
+	Outbounds []string `json:"outbounds"`
+}
+
+type RandomBinding struct {
+	Player   string `json:"player"`
+	Outbound string `json:"outbound"`
+}
+
+type RandomBindResult struct {
+	State              NetworkState    `json:"state"`
+	Bindings           []RandomBinding `json:"bindings"`
+	RemainingPlayers   int             `json:"remaining_players"`
+	RemainingOutbounds int             `json:"remaining_outbounds"`
+}
+
+func routePlayerNames(r config.PlayerRoute) []string {
+	if r.Kind != "name" {
+		return nil
+	}
+	if len(r.Players) > 0 {
+		return r.Players
+	}
+	if r.Value != "" {
+		return []string{r.Value}
+	}
+	return nil
+}
+
+// AssignedPlayerKeys returns lowercase player names already referenced by player routes.
+func (m *NetworkManager) AssignedPlayerKeys(excludeRoute int) map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return assignedPlayerKeysLocked(m.current.Router.PlayerRoutes, excludeRoute)
+}
+
+func assignedPlayerKeysLocked(routes []config.PlayerRoute, excludeRoute int) map[string]bool {
+	assigned := make(map[string]bool)
+	for i, r := range routes {
+		if i == excludeRoute {
+			continue
+		}
+		for _, name := range routePlayerNames(r) {
+			assigned[strings.ToLower(strings.TrimSpace(name))] = true
+		}
+	}
+	return assigned
+}
+
+func (m *NetworkManager) PreviewRandomBind(store *Store) RandomBindPreview {
+	registered := store.AllRegisteredPlayers()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	assigned := assignedPlayerKeysLocked(m.current.Router.PlayerRoutes, -1)
+	unbound := make([]string, 0)
+	for _, name := range registered {
+		if !assigned[strings.ToLower(name)] {
+			unbound = append(unbound, name)
+		}
+	}
+
+	usedOutbounds := make(map[string]bool, len(m.current.Router.PlayerRoutes))
+	for _, r := range m.current.Router.PlayerRoutes {
+		usedOutbounds[r.Outbound] = true
+	}
+	defaultOutbounds := make(map[string]bool)
+	if m.current.Router.DefaultOutbound != "" {
+		defaultOutbounds[m.current.Router.DefaultOutbound] = true
+	}
+	for _, s := range m.current.Services {
+		if s.DefaultOutbound != "" {
+			defaultOutbounds[s.DefaultOutbound] = true
+		}
+	}
+
+	unused := make([]UnusedOutboundInfo, 0)
+	hasPreferred := false
+	for i := len(m.current.Outbounds) - 1; i >= 0; i-- {
+		out := m.current.Outbounds[i]
+		if out == nil || usedOutbounds[out.Name] {
+			continue
+		}
+		p := out.ProxyOptions
+		isDirect := p.Type == "" || p.Type == "direct"
+		isDefault := defaultOutbounds[out.Name]
+		recommended := !isDirect && !isDefault
+		if recommended {
+			hasPreferred = true
+		}
+		unused = append(unused, UnusedOutboundInfo{
+			Name:         out.Name,
+			Target:       net.JoinHostPort(out.TargetAddress, strconv.Itoa(int(out.TargetPort))),
+			ProxyType:    p.Type,
+			ProxyAddress: p.Address,
+			IsDirect:     isDirect,
+			IsDefault:    isDefault,
+			Recommended:  recommended,
+		})
+	}
+	// If no unused proxy outbounds exist, fall back to recommending non-default (or all) unused outbounds.
+	if !hasPreferred && len(unused) > 0 {
+		hasNonDefault := false
+		for _, item := range unused {
+			if !item.IsDefault {
+				hasNonDefault = true
+				break
+			}
+		}
+		for i := range unused {
+			unused[i].Recommended = !hasNonDefault || !unused[i].IsDefault
+		}
+	}
+
+	return RandomBindPreview{
+		Revision:        m.revision,
+		UnboundPlayers:  unbound,
+		UnusedOutbounds: unused,
+	}
+}
+
+func cryptoShuffle[T any](items []T) error {
+	for i := len(items) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return err
+		}
+		j := int(n.Int64())
+		items[i], items[j] = items[j], items[i]
+	}
+	return nil
+}
+
+// RandomBind randomly pairs unbound registered players 1-to-1 with unused outbounds.
+func (m *NetworkManager) RandomBind(store *Store, req RandomBindRequest) (RandomBindResult, error) {
+	registered := store.AllRegisteredPlayers()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if req.Revision != m.revision {
+		return RandomBindResult{}, errors.New("配置已被其他页面修改，请刷新后重试")
+	}
+	serviceName := strings.TrimSpace(req.Service)
+	if serviceName != "" {
+		found := false
+		for _, s := range m.current.Services {
+			if s.Name == serviceName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return RandomBindResult{}, errors.New("所选入口不存在，请刷新后重试")
+		}
+	}
+
+	assigned := assignedPlayerKeysLocked(m.current.Router.PlayerRoutes, -1)
+	unbound := make([]string, 0)
+	for _, name := range registered {
+		if !assigned[strings.ToLower(name)] {
+			unbound = append(unbound, name)
+		}
+	}
+	if len(unbound) == 0 {
+		return RandomBindResult{}, errors.New("所有已收录玩家均已分配分流出口，没有待绑定玩家")
+	}
+
+	usedOutbounds := make(map[string]bool, len(m.current.Router.PlayerRoutes))
+	for _, r := range m.current.Router.PlayerRoutes {
+		usedOutbounds[r.Outbound] = true
+	}
+	unusedMap := make(map[string]bool, len(m.current.Outbounds))
+	allUnused := make([]string, 0, len(m.current.Outbounds))
+	for _, out := range m.current.Outbounds {
+		if out != nil && !usedOutbounds[out.Name] {
+			unusedMap[out.Name] = true
+			allUnused = append(allUnused, out.Name)
+		}
+	}
+
+	candidates := allUnused
+	if len(req.Outbounds) > 0 {
+		seen := make(map[string]bool, len(req.Outbounds))
+		candidates = make([]string, 0, len(req.Outbounds))
+		for _, name := range req.Outbounds {
+			if seen[name] {
+				continue
+			}
+			if !unusedMap[name] {
+				return RandomBindResult{}, fmt.Errorf("出口 %s 不存在或已被其他分流规则使用，请刷新后重试", name)
+			}
+			seen[name] = true
+			candidates = append(candidates, name)
+		}
+	}
+	if len(candidates) == 0 {
+		return RandomBindResult{}, errors.New("当前没有未使用的空闲分流出口")
+	}
+
+	if err := cryptoShuffle(unbound); err != nil {
+		return RandomBindResult{}, err
+	}
+	if err := cryptoShuffle(candidates); err != nil {
+		return RandomBindResult{}, err
+	}
+
+	count := len(unbound)
+	if len(candidates) < count {
+		count = len(candidates)
+	}
+
+	state := m.snapshotLocked()
+	bindings := make([]RandomBinding, 0, count)
+	for i := 0; i < count; i++ {
+		player, outbound := unbound[i], candidates[i]
+		state.PlayerRoutes = append(state.PlayerRoutes, config.PlayerRoute{
+			Enabled:  true,
+			Kind:     "name",
+			Players:  []string{player},
+			Service:  serviceName,
+			Outbound: outbound,
+		})
+		bindings = append(bindings, RandomBinding{Player: player, Outbound: outbound})
+	}
+	if err := m.saveLocked(state); err != nil {
+		return RandomBindResult{}, err
+	}
+	return RandomBindResult{
+		State:              m.snapshotLocked(),
+		Bindings:           bindings,
+		RemainingPlayers:   len(unbound) - count,
+		RemainingOutbounds: len(candidates) - count,
+	}, nil
+}
+
+func (m *NetworkManager) serveRandomBind(w http.ResponseWriter, r *http.Request, store *Store) {
+	switch r.Method {
+	case http.MethodGet:
+		jsonResponse(w, http.StatusOK, m.PreviewRandomBind(store))
+	case http.MethodPost:
+		var req RandomBindRequest
+		if err := decode(w, r, &req); err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		result, err := m.RandomBind(store, req)
+		if err != nil {
+			jsonResponse(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		jsonResponse(w, http.StatusOK, result)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		jsonResponse(w, http.StatusMethodNotAllowed, map[string]string{"error": "请求方法不支持"})
 	}
 }
 
