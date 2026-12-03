@@ -241,4 +241,16 @@ func TestPlayerRecencyAndAvailabilityOrdering(t *testing.T) {
 	if fmt.Sprint(gotRoute) != fmt.Sprint(wantRoute) {
 		t.Fatalf("route picker order: got %v, want %v", gotRoute, wantRoute)
 	}
+
+	// Batch removal deletes existing players case-insensitively and skips non-existent ones.
+	changed, err := reopened.UpdatePlayers(nil, []string{"recent1", "NonExistent1", "OLDER2", "NonExistent2"})
+	if err != nil || changed != 2 {
+		t.Fatalf("batch remove with missing players: changed=%d err=%v", changed, err)
+	}
+	if got := reopened.ListPlayers("", 1).Players; fmt.Sprint(got) != fmt.Sprint([]string{"Recent2", "Older1"}) {
+		t.Fatalf("remaining after batch remove: %v", got)
+	}
+	if changed, err := reopened.UpdatePlayers(nil, []string{"NobodyHere"}); err != nil || changed != 0 {
+		t.Fatalf("remove only missing players: changed=%d err=%v", changed, err)
+	}
 }

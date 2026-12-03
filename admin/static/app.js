@@ -84,6 +84,7 @@ function createPlayerPicker(parent, {selected=[], assigned=new Map(), whitelist=
 function controls() {
   $('toggle').disabled=busy||!loaded;
   $('add').disabled=busy;
+  if($('batch-remove'))$('batch-remove').disabled=busy;
   $('whitelist-add').disabled=busy||!whitelistPicker?.values().length;
   $('refresh').disabled=busy;
   $('previous').disabled=busy||!loaded||state.page<=1;
@@ -143,13 +144,36 @@ async function removePlayer(name) {
   if(!await confirmAction(registry?'移除收录玩家':'移出白名单',registry?`确定移除 ${name} 的收录？其白名单资格也会移除，已有分流仍保留占用，请在玩家分流中调整。`:`确定将 ${name} 移出白名单？收录和分流保留，已连接会话不受影响。`,'确认移除'))return;
   await change(registry?'/api/players':'/api/whitelist','DELETE',{names:[name]},`已移除 ${name}。`);
 }
+function parseBatchNames() {
+  const raw=$('names').value.trim().split(/[\s,，;；]+/).filter(Boolean);
+  const unique=new Map();
+  for(const name of raw){const key=name.toLowerCase();if(!unique.has(key))unique.set(key,name);}
+  const names=[...unique.values()];
+  if(!names.length){notice('请输入至少一个玩家名。',true);$('names').focus();return null;}
+  const invalid=names.find(name=>!/^[a-zA-Z0-9_]{1,16}$/.test(name));
+  if(invalid){notice(`玩家名“${invalid}”无效，请使用 1–16 位英文字母、数字或下划线。`,true);$('names').focus();return null;}
+  return names;
+}
 $('add-form').addEventListener('submit',async event=>{
   event.preventDefault();
-  const names=[...new Set($('names').value.trim().split(/[\s,，;；]+/).filter(Boolean))];
-  if(!names.length){notice('请输入至少一个玩家名。',true);return;}
-  const invalid=names.find(name=>!/^[a-zA-Z0-9_]{1,16}$/.test(name));
-  if(invalid){notice(`玩家名“${invalid}”无效，请使用 1–16 位英文字母、数字或下划线。`,true);$('names').focus();return;}
-  if(await change('/api/players','POST',{names},result=>result.changed?`已收录 ${result.changed} 位玩家，重复名字已跳过。`:'这些玩家已收录，无需重复添加。'))$('names').value='';
+  const names=parseBatchNames();
+  if(!names)return;
+  if(await change('/api/players','POST',{names},result=>{
+    const skipped=Math.max(0,names.length-result.changed);
+    if(!result.changed)return '这些玩家已收录，无需重复添加。';
+    return skipped?`已收录 ${result.changed} 位玩家，${skipped} 位重复名字已跳过。`:`已收录 ${result.changed} 位玩家。`;
+  }))$('names').value='';
+});
+$('batch-remove').addEventListener('click',async()=>{
+  if(busy)return;
+  const names=parseBatchNames();
+  if(!names)return;
+  if(!await confirmAction('批量移除收录玩家',`确定一键移除输入的 ${names.length} 位玩家？原本不存在的名字会自动跳过；已收录玩家的白名单资格会同步撤销，已有分流仍保留占用。`,'确认移除'))return;
+  if(await change('/api/players','DELETE',{names},result=>{
+    const skipped=Math.max(0,names.length-result.changed);
+    if(!result.changed)return '这些玩家原本就不在收录名单中，已全部跳过。';
+    return skipped?`已移除 ${result.changed} 位收录玩家，${skipped} 位原本不存在已自动跳过。`:`已批量移除 ${result.changed} 位收录玩家。`;
+  }))$('names').value='';
 });
 $('whitelist-add-form').addEventListener('submit',async event=>{event.preventDefault();const names=whitelistPicker?.values()||[];if(!names.length)return;await change('/api/whitelist','POST',{names},result=>`已添加 ${result.changed} 位白名单玩家。`);});
 $('toggle').addEventListener('click',async()=>{

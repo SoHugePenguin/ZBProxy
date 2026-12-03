@@ -171,13 +171,16 @@
         </section>
         <aside>
           <section id="registration-card" class="card add-card" aria-labelledby="add-title">
-            <h2 id="add-title">添加玩家</h2>
-            <p class="muted small">支持一次添加多个玩家，重复名字会自动跳过。</p>
+            <h2 id="add-title">批量管理玩家</h2>
+            <p class="muted small">支持一次添加或移除多个玩家，重复或不存在的名字会自动跳过。</p>
             <form id="add-form">
               <label for="names">Minecraft 玩家名</label>
               <textarea id="names" rows="6" placeholder="例如：&#10;Steve&#10;Alex&#10;My_Friend" spellcheck="false" autocapitalize="off" autocomplete="off" required></textarea>
               <p class="field-help" id="names-help">每行一个，也可用空格或逗号分隔。<br>1–16 位英文字母、数字或下划线。</p>
-              <button id="add" class="button primary full" type="submit">＋ 收录玩家</button>
+              <div class="batch-actions">
+                <button id="add" class="button primary" type="submit">＋ 收录玩家</button>
+                <button id="batch-remove" class="button danger-outline" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#trash"/></svg>一键移除</button>
+              </div>
             </form>
           </section>
           <section id="whitelist-add-card" class="card add-card">

@@ -601,6 +601,23 @@ main {
   width: 100%;
 }
 
+.danger-outline {
+  border-color: var(--error-border);
+  background: var(--btn-secondary-bg);
+  color: var(--danger-text);
+}
+
+.danger-outline:hover:not(:disabled) {
+  background: var(--danger-hover-bg);
+  border-color: var(--danger-text);
+}
+
+.batch-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .icon-button {
   width: 34px;
   height: 34px;
