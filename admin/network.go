@@ -654,6 +654,147 @@ func (m *NetworkManager) serveRandomBind(w http.ResponseWriter, r *http.Request,
 	}
 }
 
+type CascadeDeleteResult struct {
+	RemovedRoutes    int      `json:"removed_routes,omitempty"`
+	UpdatedRoutes    int      `json:"updated_routes,omitempty"`
+	RemovedOutbounds []string `json:"removed_outbounds,omitempty"`
+	KeptOutbounds    []string `json:"kept_outbounds,omitempty"`
+}
+
+// RemovePlayersCascade removes the given players from PlayerRoutes and deletes
+// any outbounds that belonged exclusively to those removed routes (while safely
+// preserving outbounds still referenced by other routes, services, legacy rules,
+// or dialer chains).
+func (m *NetworkManager) RemovePlayersCascade(names []string) (CascadeDeleteResult, error) {
+	targets := make(map[string]bool, len(names))
+	for _, name := range names {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if key != "" {
+			targets[key] = true
+		}
+	}
+	if len(targets) == 0 {
+		return CascadeDeleteResult{}, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state := m.snapshotLocked()
+	remainingRoutes := make([]config.PlayerRoute, 0, len(state.PlayerRoutes))
+	candidateSet := make(map[string]bool)
+	candidateOrder := make([]string, 0)
+	addCandidate := func(out string) {
+		if out == "" || out == "RESET" || out == "REJECT" || candidateSet[out] {
+			return
+		}
+		candidateSet[out] = true
+		candidateOrder = append(candidateOrder, out)
+	}
+
+	var result CascadeDeleteResult
+	for _, r := range state.PlayerRoutes {
+		if r.Kind != "name" {
+			remainingRoutes = append(remainingRoutes, r)
+			continue
+		}
+		if len(r.Players) > 0 {
+			kept := make([]string, 0, len(r.Players))
+			removedAny := false
+			for _, player := range r.Players {
+				if targets[strings.ToLower(strings.TrimSpace(player))] {
+					removedAny = true
+				} else {
+					kept = append(kept, player)
+				}
+			}
+			if !removedAny {
+				remainingRoutes = append(remainingRoutes, r)
+				continue
+			}
+			addCandidate(r.Outbound)
+			if len(kept) == 0 {
+				result.RemovedRoutes++
+				continue
+			}
+			r.Players = kept
+			remainingRoutes = append(remainingRoutes, r)
+			result.UpdatedRoutes++
+			continue
+		}
+		if targets[strings.ToLower(strings.TrimSpace(r.Value))] {
+			addCandidate(r.Outbound)
+			result.RemovedRoutes++
+			continue
+		}
+		remainingRoutes = append(remainingRoutes, r)
+	}
+
+	if result.RemovedRoutes == 0 && result.UpdatedRoutes == 0 {
+		return result, nil
+	}
+
+	existingOutbounds := make(map[string]*config.Outbound, len(state.Outbounds))
+	for _, out := range state.Outbounds {
+		if out != nil {
+			existingOutbounds[out.Name] = out
+		}
+	}
+
+	stillReferenced := make(map[string]bool)
+	for _, r := range remainingRoutes {
+		stillReferenced[r.Outbound] = true
+	}
+	for _, s := range state.Services {
+		if s != nil && s.DefaultOutbound != "" {
+			stillReferenced[s.DefaultOutbound] = true
+		}
+	}
+	if m.current.Router.DefaultOutbound != "" {
+		stillReferenced[m.current.Router.DefaultOutbound] = true
+	}
+	for _, rule := range m.current.Router.Rules {
+		if rule != nil && rule.Outbound != "" {
+			stillReferenced[rule.Outbound] = true
+		}
+	}
+	for _, out := range state.Outbounds {
+		if out != nil && out.Dialer != "" {
+			stillReferenced[out.Dialer] = true
+		}
+	}
+
+	deleteOutbounds := make(map[string]bool)
+	for _, outName := range candidateOrder {
+		if existingOutbounds[outName] == nil {
+			continue
+		}
+		if stillReferenced[outName] {
+			result.KeptOutbounds = append(result.KeptOutbounds, outName)
+			continue
+		}
+		deleteOutbounds[outName] = true
+		result.RemovedOutbounds = append(result.RemovedOutbounds, outName)
+	}
+
+	if len(deleteOutbounds) > 0 {
+		remainingOutbounds := make([]*config.Outbound, 0, len(state.Outbounds)-len(deleteOutbounds))
+		for _, out := range state.Outbounds {
+			if out != nil && deleteOutbounds[out.Name] {
+				continue
+			}
+			remainingOutbounds = append(remainingOutbounds, out)
+		}
+		state.Outbounds = remainingOutbounds
+	}
+	state.PlayerRoutes = remainingRoutes
+
+	if err := m.saveLocked(state); err != nil {
+		return CascadeDeleteResult{}, err
+	}
+	return result, nil
+}
+
 func (m *NetworkManager) Reload(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

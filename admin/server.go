@@ -432,7 +432,21 @@ func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *Network
 	}
 	var changed int
 	var err error
+	var cascade CascadeDeleteResult
 	if registry {
+		if len(remove) > 0 && manager != nil {
+			for _, name := range remove {
+				if !validName(name) {
+					jsonResponse(w, http.StatusBadRequest, map[string]string{"error": "玩家名 " + strconv.Quote(name) + " 无效：只允许 1–16 位英文字母、数字和下划线"})
+					return
+				}
+			}
+			cascade, err = manager.RemovePlayersCascade(remove)
+			if err != nil {
+				jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": "清理关联分流或出口失败：" + err.Error()})
+				return
+			}
+		}
 		changed, err = s.UpdatePlayers(add, remove)
 	} else {
 		changed, err = s.Update(enabled, add, remove)
@@ -450,5 +464,18 @@ func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *Network
 		jsonResponse(w, status, map[string]string{"error": message})
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]int{"changed": changed})
+	resp := map[string]any{"changed": changed}
+	if cascade.RemovedRoutes > 0 {
+		resp["removed_routes"] = cascade.RemovedRoutes
+	}
+	if cascade.UpdatedRoutes > 0 {
+		resp["updated_routes"] = cascade.UpdatedRoutes
+	}
+	if len(cascade.RemovedOutbounds) > 0 {
+		resp["removed_outbounds"] = cascade.RemovedOutbounds
+	}
+	if len(cascade.KeptOutbounds) > 0 {
+		resp["kept_outbounds"] = cascade.KeptOutbounds
+	}
+	jsonResponse(w, http.StatusOK, resp)
 }

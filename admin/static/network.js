@@ -126,13 +126,16 @@ async function loadNetwork() {
 }
 function renderNetwork() {
   const labels = {outbounds:['出口线路','添加出口'], services:['入口端口','添加入口'], routes:['玩家分流','添加规则']};
+  if (networkState) {
+    $('outbound-count').textContent = networkState.outbounds.length;
+    $('revision-label').textContent = `配置版本 ${networkState.revision}`;
+  }
   if (['players','whitelist','monitor'].includes(networkView)) return;
   $('network-title').textContent = labels[networkView][0]; $('network-add-label').textContent = labels[networkView][1];
   $('probe-all').hidden = $('probe-mode-label').hidden = networkView !== 'outbounds';
   $('random-bind').hidden = networkView !== 'routes';
   $('network-add').disabled = !networkState || savingNetwork; $('probe-all').disabled = !networkState || testingAll; $('random-bind').disabled = !networkState || savingNetwork;
   if (!networkState) return;
-  $('outbound-count').textContent = networkState.outbounds.length; $('revision-label').textContent = `配置版本 ${networkState.revision}`;
   const heads = {outbounds:['名称','目标服务器','代理','认证','最近测试','操作'], services:['名称','监听地址','默认出口','传输','操作'], routes:['玩家','匹配方式','入口','指定出口','状态','操作']};
   const tr = document.createElement('tr'); for (const h of heads[networkView]) { const th = document.createElement('th'); th.textContent = h; tr.append(th); } $('network-head').replaceChildren(tr);
   const items = networkView === 'routes' ? networkState.player_routes : networkState[networkView];

@@ -441,3 +441,96 @@ func TestRandomOneToOneBindingAndPrioritizedPlayersAPI(t *testing.T) {
 		t.Fatalf("stale random bind accepted: %d", rec.Code)
 	}
 }
+
+func TestDeletePlayersCascadesWhitelistRoutesAndExclusiveOutbounds(t *testing.T) {
+	m, _, _ := networkFixture(t)
+	state := m.Snapshot()
+	state.Outbounds = []*config.Outbound{
+		{Name: "default-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "direct"}},
+		{Name: "solo-out-1", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1081"}},
+		{Name: "solo-out-legacy", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1082"}},
+		{Name: "shared-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1083"}},
+		{Name: "other-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1084"}},
+	}
+	state.Services[0].DefaultOutbound = "default-out"
+	state.PlayerRoutes = []config.PlayerRoute{
+		{Enabled: true, Kind: "name", Players: []string{"SoloOne"}, Outbound: "solo-out-1"},
+		{Enabled: true, Kind: "name", Value: "SoloLegacy", Outbound: "solo-out-legacy"},
+		{Enabled: true, Kind: "name", Players: []string{"SharedRemove", "SharedKeep"}, Outbound: "shared-out"},
+		{Enabled: true, Kind: "name", Players: []string{"DefaultBound"}, Outbound: "default-out"},
+		{Enabled: true, Kind: "name", Players: []string{"Untouched"}, Outbound: "other-out"},
+	}
+	if err := m.Save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	store := openTestStore(t)
+	allPlayers := []string{"SoloOne", "SoloLegacy", "SharedRemove", "SharedKeep", "DefaultBound", "Untouched"}
+	if _, err := store.UpdatePlayers(allPlayers, nil); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := store.Update(&on, allPlayers, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := NewManagedServer("127.0.0.1:0", "admin", "password", store, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch DELETE removes existing players (case-insensitively), skips missing names,
+	// removes whitelist entries, removes/updates routes, deletes exclusive outbounds,
+	// and preserves default + shared outbounds.
+	req := httptest.NewRequest("DELETE", "http://127.0.0.1/api/players", bytes.NewBufferString(`{"names":["soloone","SOLOLEGACY","SharedRemove","DefaultBound","NeverExisted"]}`))
+	req.SetBasicAuth("admin", "password")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-ZBProxy-Admin", "1")
+	rec := httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("cascade delete: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Changed          int      `json:"changed"`
+		RemovedRoutes    int      `json:"removed_routes"`
+		UpdatedRoutes    int      `json:"updated_routes"`
+		RemovedOutbounds []string `json:"removed_outbounds"`
+		KeptOutbounds    []string `json:"kept_outbounds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Changed != 4 || resp.RemovedRoutes != 3 || resp.UpdatedRoutes != 1 {
+		t.Fatalf("unexpected counts: %+v", resp)
+	}
+	if len(resp.RemovedOutbounds) != 2 || !contains(resp.RemovedOutbounds, "solo-out-1") || !contains(resp.RemovedOutbounds, "solo-out-legacy") {
+		t.Fatalf("unexpected removed outbounds: %+v", resp.RemovedOutbounds)
+	}
+	if len(resp.KeptOutbounds) != 2 || !contains(resp.KeptOutbounds, "shared-out") || !contains(resp.KeptOutbounds, "default-out") {
+		t.Fatalf("unexpected kept outbounds: %+v", resp.KeptOutbounds)
+	}
+
+	// Whitelist & registration updated.
+	for _, removed := range []string{"SoloOne", "SoloLegacy", "SharedRemove", "DefaultBound"} {
+		if store.AllowPlayer(removed) {
+			t.Fatalf("removed player %s still allowed by whitelist", removed)
+		}
+	}
+	if !store.AllowPlayer("SharedKeep") || !store.AllowPlayer("Untouched") {
+		t.Fatal("untouched players lost whitelist access")
+	}
+
+	// Outbounds & routes updated on disk / live state.
+	after := m.Snapshot()
+	if len(after.Outbounds) != 3 {
+		t.Fatalf("expected 3 remaining outbounds (default-out, shared-out, other-out), got %d", len(after.Outbounds))
+	}
+	if len(after.PlayerRoutes) != 2 {
+		t.Fatalf("expected 2 remaining routes, got %+v", after.PlayerRoutes)
+	}
+	if len(after.PlayerRoutes[0].Players) != 1 || after.PlayerRoutes[0].Players[0] != "SharedKeep" {
+		t.Fatalf("shared route not updated cleanly: %+v", after.PlayerRoutes[0])
+	}
+}
