@@ -412,19 +412,36 @@ func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *Network
 	case (registry || r.URL.Path == "/api/whitelist") && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
 		var body struct {
 			Names []string `json:"names"`
+			All   bool     `json:"all"`
 		}
 		if err := decode(w, r, &body); err != nil {
 			jsonResponse(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if len(body.Names) == 0 {
-			jsonResponse(w, 400, map[string]string{"error": "请输入至少一个玩家名"})
-			return
-		}
-		if r.Method == http.MethodPost {
-			add = body.Names
+		if body.All {
+			if !registry || r.Method != http.MethodDelete {
+				jsonResponse(w, 400, map[string]string{"error": "当前操作不支持清空全部"})
+				return
+			}
+			if len(body.Names) > 0 {
+				jsonResponse(w, 400, map[string]string{"error": "不能同时指定玩家名和清空全部"})
+				return
+			}
+			remove = s.AllRegisteredPlayers()
+			if len(remove) == 0 {
+				jsonResponse(w, http.StatusOK, map[string]any{"changed": 0})
+				return
+			}
 		} else {
-			remove = body.Names
+			if len(body.Names) == 0 {
+				jsonResponse(w, 400, map[string]string{"error": "请输入至少一个玩家名"})
+				return
+			}
+			if r.Method == http.MethodPost {
+				add = body.Names
+			} else {
+				remove = body.Names
+			}
 		}
 	default:
 		jsonResponse(w, http.StatusNotFound, map[string]string{"error": "接口不存在或请求方法不支持"})
@@ -443,7 +460,7 @@ func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *Network
 			}
 			cascade, err = manager.RemovePlayersCascade(remove)
 			if err != nil {
-				jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": "清理关联分流或出口失败：" + err.Error()})
+				jsonResponse(w, http.StatusInternalServerError, map[string]string{"error": "清理关联玩家分流失败：" + err.Error()})
 				return
 			}
 		}
@@ -470,12 +487,6 @@ func serveAPI(w http.ResponseWriter, r *http.Request, s *Store, manager *Network
 	}
 	if cascade.UpdatedRoutes > 0 {
 		resp["updated_routes"] = cascade.UpdatedRoutes
-	}
-	if len(cascade.RemovedOutbounds) > 0 {
-		resp["removed_outbounds"] = cascade.RemovedOutbounds
-	}
-	if len(cascade.KeptOutbounds) > 0 {
-		resp["kept_outbounds"] = cascade.KeptOutbounds
 	}
 	jsonResponse(w, http.StatusOK, resp)
 }

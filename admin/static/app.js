@@ -85,6 +85,7 @@ function controls() {
   $('toggle').disabled=busy||!loaded;
   $('add').disabled=busy;
   if($('batch-remove'))$('batch-remove').disabled=busy;
+  if($('remove-all-players'))$('remove-all-players').disabled=busy||!loaded||playerView!=='players'||state.total===0;
   $('whitelist-add').disabled=busy||!whitelistPicker?.values().length;
   $('refresh').disabled=busy;
   $('previous').disabled=busy||!loaded||state.page<=1;
@@ -124,6 +125,7 @@ function loadWhitelistPicker(){whitelistPicker=createPlayerPicker($('whitelist-p
 function showPlayerView(view){
   playerView=view;loaded=false;$('search').value='';clearTimeout(searchTimer);
   $('policy-card').hidden=view!=='whitelist';$('registration-card').hidden=view!=='players';$('whitelist-add-card').hidden=view!=='whitelist';
+  if($('remove-all-players'))$('remove-all-players').hidden=view!=='players';
   $('members-title').textContent=view==='players'?'已收录玩家':'白名单玩家';
   load(1);if(view==='whitelist')loadWhitelistPicker();
 }
@@ -135,9 +137,7 @@ function formatCascadeSummary(result) {
   const parts = [];
   if (result.removed_routes) parts.push(`删除 ${result.removed_routes} 条分流规则`);
   if (result.updated_routes) parts.push(`更新 ${result.updated_routes} 条合用分流规则`);
-  if (result.removed_outbounds?.length) parts.push(`删除 ${result.removed_outbounds.length} 个独享出口`);
-  const kept = result.kept_outbounds?.length ? `（保留共享/默认出口：${result.kept_outbounds.join('、')}）` : '';
-  return (parts.length ? `；连带${parts.join('、')}` : '') + kept;
+  return parts.length ? `；连带${parts.join('、')}` : '';
 }
 async function change(path,method,body,message) {
   if(busy)return;
@@ -147,7 +147,7 @@ async function change(path,method,body,message) {
     notice(typeof message==='function'?message(result):message);
     await load();
     if(playerView==='whitelist')loadWhitelistPicker();
-    if(path==='/api/players'&&method==='DELETE'&&typeof loadNetwork==='function'&&(result.removed_routes||result.updated_routes||result.removed_outbounds?.length))await loadNetwork();
+    if(path==='/api/players'&&method==='DELETE'&&typeof loadNetwork==='function'&&(result.removed_routes||result.updated_routes))await loadNetwork();
     return true;
   }
   catch(error){notice(error.message,true);return false;}
@@ -156,7 +156,7 @@ async function change(path,method,body,message) {
 async function removePlayer(name) {
   if(busy)return;
   const registry=playerView==='players';
-  if(!await confirmAction(registry?'移除收录玩家':'移出白名单',registry?`确定移除 ${name} 的收录？其白名单资格、关联的玩家分流规则以及独享的分流出口将一并删除（入口默认或仍被他人共用的出口会保留）。`:`确定将 ${name} 移出白名单？收录和分流保留，已连接会话不受影响。`,'确认移除'))return;
+  if(!await confirmAction(registry?'移除收录玩家':'移出白名单',registry?`确定移除 ${name} 的收录？其白名单资格与关联的玩家分流规则将一并删除，出口线路本身会保留。`:`确定将 ${name} 移出白名单？收录和分流保留，已连接会话不受影响。`,'确认移除'))return;
   await change(registry?'/api/players':'/api/whitelist','DELETE',{names:[name]},result=>`已移除 ${name}${registry?formatCascadeSummary(result):''}。`);
 }
 function parseBatchNames() {
@@ -183,7 +183,7 @@ $('batch-remove').addEventListener('click',async()=>{
   if(busy)return;
   const names=parseBatchNames();
   if(!names)return;
-  if(!await confirmAction('批量移除收录玩家',`确定一键移除输入的 ${names.length} 位玩家？原本不存在的名字会自动跳过；已收录玩家的白名单、关联分流规则及独享分流出口将一并删除（入口默认或仍被他人共用的出口会保留）。`,'确认移除'))return;
+  if(!await confirmAction('批量移除收录玩家',`确定一键移除输入的 ${names.length} 位玩家？原本不存在的名字会自动跳过；已收录玩家的白名单与关联的玩家分流规则将一并删除，出口线路本身会保留。`,'确认移除'))return;
   if(await change('/api/players','DELETE',{names},result=>{
     const skipped=Math.max(0,names.length-result.changed);
     const extra=formatCascadeSummary(result);
@@ -191,6 +191,17 @@ $('batch-remove').addEventListener('click',async()=>{
     if(!result.changed)return `这些玩家不在收录名单中${extra}。`;
     return skipped?`已移除 ${result.changed} 位收录玩家，${skipped} 位原本不存在已自动跳过${extra}。`:`已批量移除 ${result.changed} 位收录玩家${extra}。`;
   }))$('names').value='';
+});
+$('remove-all-players')?.addEventListener('click',async()=>{
+  if(busy||!loaded||playerView!=='players'||!state.total)return;
+  if(!await confirmAction('移除全部收录玩家',`确定一键移除全部 ${state.total.toLocaleString()} 位已收录玩家？所有玩家的白名单资格与关联的玩家分流规则将一并删除，出口线路本身会保留。此操作不可撤销。`,'确认移除全部'))return;
+  const ok=await change('/api/players','DELETE',{all:true},result=>{
+    const extra=formatCascadeSummary(result);
+    if(!result.changed&&!extra)return '当前没有已收录玩家，无需移除。';
+    if(!result.changed)return `当前没有已收录玩家${extra}。`;
+    return `已移除全部 ${result.changed.toLocaleString()} 位收录玩家${extra}。`;
+  });
+  if(ok&&$('search').value){$('search').value='';await load(1);}
 });
 $('whitelist-add-form').addEventListener('submit',async event=>{event.preventDefault();const names=whitelistPicker?.values()||[];if(!names.length)return;await change('/api/whitelist','POST',{names},result=>`已添加 ${result.changed} 位白名单玩家。`);});
 $('toggle').addEventListener('click',async()=>{

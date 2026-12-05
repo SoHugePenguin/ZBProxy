@@ -442,12 +442,12 @@ func TestRandomOneToOneBindingAndPrioritizedPlayersAPI(t *testing.T) {
 	}
 }
 
-func TestDeletePlayersCascadesWhitelistRoutesAndExclusiveOutbounds(t *testing.T) {
+func TestDeletePlayersCascadesWhitelistAndRoutesKeepingOutbounds(t *testing.T) {
 	m, _, _ := networkFixture(t)
 	state := m.Snapshot()
 	state.Outbounds = []*config.Outbound{
 		{Name: "default-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "direct"}},
-		{Name: "solo-out-1", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1081"}},
+		{Name: "solo-out-1", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1081", Username: "u1", Password: "secret-password-1"}},
 		{Name: "solo-out-legacy", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1082"}},
 		{Name: "shared-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1083"}},
 		{Name: "other-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1084"}},
@@ -480,8 +480,8 @@ func TestDeletePlayersCascadesWhitelistRoutesAndExclusiveOutbounds(t *testing.T)
 	}
 
 	// Batch DELETE removes existing players (case-insensitively), skips missing names,
-	// removes whitelist entries, removes/updates routes, deletes exclusive outbounds,
-	// and preserves default + shared outbounds.
+	// removes whitelist entries, removes/updates player routes, and ALWAYS preserves
+	// every outbound and its saved proxy credentials.
 	req := httptest.NewRequest("DELETE", "http://127.0.0.1/api/players", bytes.NewBufferString(`{"names":["soloone","SOLOLEGACY","SharedRemove","DefaultBound","NeverExisted"]}`))
 	req.SetBasicAuth("admin", "password")
 	req.Header.Set("Content-Type", "application/json")
@@ -492,24 +492,15 @@ func TestDeletePlayersCascadesWhitelistRoutesAndExclusiveOutbounds(t *testing.T)
 		t.Fatalf("cascade delete: %d %s", rec.Code, rec.Body.String())
 	}
 
-	var resp struct {
-		Changed          int      `json:"changed"`
-		RemovedRoutes    int      `json:"removed_routes"`
-		UpdatedRoutes    int      `json:"updated_routes"`
-		RemovedOutbounds []string `json:"removed_outbounds"`
-		KeptOutbounds    []string `json:"kept_outbounds"`
-	}
+	var resp map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Changed != 4 || resp.RemovedRoutes != 3 || resp.UpdatedRoutes != 1 {
+	if resp["changed"] != float64(4) || resp["removed_routes"] != float64(3) || resp["updated_routes"] != float64(1) {
 		t.Fatalf("unexpected counts: %+v", resp)
 	}
-	if len(resp.RemovedOutbounds) != 2 || !contains(resp.RemovedOutbounds, "solo-out-1") || !contains(resp.RemovedOutbounds, "solo-out-legacy") {
-		t.Fatalf("unexpected removed outbounds: %+v", resp.RemovedOutbounds)
-	}
-	if len(resp.KeptOutbounds) != 2 || !contains(resp.KeptOutbounds, "shared-out") || !contains(resp.KeptOutbounds, "default-out") {
-		t.Fatalf("unexpected kept outbounds: %+v", resp.KeptOutbounds)
+	if _, exists := resp["removed_outbounds"]; exists {
+		t.Fatalf("unexpected removed_outbounds field: %+v", resp)
 	}
 
 	// Whitelist & registration updated.
@@ -522,15 +513,133 @@ func TestDeletePlayersCascadesWhitelistRoutesAndExclusiveOutbounds(t *testing.T)
 		t.Fatal("untouched players lost whitelist access")
 	}
 
-	// Outbounds & routes updated on disk / live state.
+	// Routes updated while ALL 5 outbounds and proxy passwords stay intact.
 	after := m.Snapshot()
-	if len(after.Outbounds) != 3 {
-		t.Fatalf("expected 3 remaining outbounds (default-out, shared-out, other-out), got %d", len(after.Outbounds))
+	if len(after.Outbounds) != 5 {
+		t.Fatalf("expected all 5 outbounds preserved, got %d", len(after.Outbounds))
+	}
+	if !after.ProxyPasswords["solo-out-1"] {
+		t.Fatal("lost saved proxy password on preserved outbound solo-out-1")
 	}
 	if len(after.PlayerRoutes) != 2 {
 		t.Fatalf("expected 2 remaining routes, got %+v", after.PlayerRoutes)
 	}
 	if len(after.PlayerRoutes[0].Players) != 1 || after.PlayerRoutes[0].Players[0] != "SharedKeep" {
 		t.Fatalf("shared route not updated cleanly: %+v", after.PlayerRoutes[0])
+	}
+}
+
+func TestDeleteAllPlayersCascadesAndRejectsInvalidRequests(t *testing.T) {
+	m, _, _ := networkFixture(t)
+	state := m.Snapshot()
+	state.Outbounds = []*config.Outbound{
+		{Name: "default-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "direct"}},
+		{Name: "solo-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1081", Username: "u1", Password: "p1"}},
+		{Name: "group-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1082", Username: "u2", Password: "p2"}},
+		{Name: "shared-ext-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1083"}},
+		{Name: "uuid-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1084"}},
+		{Name: "unused-out", TargetAddress: "mc.example", TargetPort: 25565, Minecraft: &config.MinecraftService{}, ProxyOptions: config.ProxyOptions{Type: "socks5", Address: "127.0.0.1:1085"}},
+	}
+	state.Services[0].DefaultOutbound = "default-out"
+	state.PlayerRoutes = []config.PlayerRoute{
+		{Enabled: true, Kind: "name", Players: []string{"SoloOne"}, Outbound: "solo-out"},
+		{Enabled: true, Kind: "name", Players: []string{"GroupA", "GroupB"}, Outbound: "group-out"},
+		{Enabled: true, Kind: "name", Players: []string{"SharedReg", "ExternalOnly"}, Outbound: "shared-ext-out"},
+		{Enabled: true, Kind: "name", Value: "DefaultBound", Outbound: "default-out"},
+		{Enabled: true, Kind: "uuid", Value: "0123456789abcdef0123456789abcdef", Outbound: "uuid-out"},
+	}
+	if err := m.Save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	store := openTestStore(t)
+	registered := []string{"SoloOne", "GroupA", "GroupB", "SharedReg", "DefaultBound", "UnboundExtra"}
+	if _, err := store.UpdatePlayers(registered, nil); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err := store.Update(&on, []string{"SoloOne", "GroupA", "UnboundExtra"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	server, err := NewManagedServer("127.0.0.1:0", "admin", "password", store, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doReq := func(method, path, body string, csrf bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, bytes.NewBufferString(body))
+		req.SetBasicAuth("admin", "password")
+		req.Header.Set("Content-Type", "application/json")
+		if csrf {
+			req.Header.Set("X-ZBProxy-Admin", "1")
+		}
+		rec := httptest.NewRecorder()
+		server.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject invalid combinations and missing CSRF header.
+	if rec := doReq("DELETE", "/api/players", `{"all":true}`, false); rec.Code != 403 {
+		t.Fatalf("missing CSRF header: got %d", rec.Code)
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/api/players", `{"all":true}`},
+		{"DELETE", "/api/whitelist", `{"all":true}`},
+		{"DELETE", "/api/players", `{"all":true,"names":["SoloOne"]}`},
+		{"DELETE", "/api/players", `{"all":false}`},
+	} {
+		if rec := doReq(tc.method, tc.path, tc.body, true); rec.Code != 400 {
+			t.Fatalf("%s %s %s: got %d, want 400 (%s)", tc.method, tc.path, tc.body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Delete all registered players: clears registry, whitelist, and routes while keeping ALL outbounds.
+	rec := doReq("DELETE", "/api/players", `{"all":true}`, true)
+	if rec.Code != 200 {
+		t.Fatalf("delete all: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["changed"] != float64(len(registered)) || resp["removed_routes"] != float64(3) || resp["updated_routes"] != float64(1) {
+		t.Fatalf("unexpected delete-all counts: %+v", resp)
+	}
+	if _, exists := resp["removed_outbounds"]; exists {
+		t.Fatalf("unexpected removed_outbounds field: %+v", resp)
+	}
+	if got := store.ListPlayers("", 1).Total; got != 0 {
+		t.Fatalf("expected 0 registered players, got %d", got)
+	}
+	if got := store.List("", 1).Total; got != 0 {
+		t.Fatalf("expected 0 whitelisted players, got %d", got)
+	}
+	if store.AllowPlayer("SoloOne") {
+		t.Fatal("whitelist still allows removed player")
+	}
+
+	after := m.Snapshot()
+	if len(after.Outbounds) != 6 {
+		t.Fatalf("expected all 6 outbounds preserved, got %d", len(after.Outbounds))
+	}
+	if !after.ProxyPasswords["solo-out"] || !after.ProxyPasswords["group-out"] {
+		t.Fatal("lost saved proxy password after deleting all players")
+	}
+	if len(after.PlayerRoutes) != 2 || len(after.PlayerRoutes[0].Players) != 1 || after.PlayerRoutes[0].Players[0] != "ExternalOnly" || after.PlayerRoutes[1].Kind != "uuid" {
+		t.Fatalf("unexpected remaining routes: %+v", after.PlayerRoutes)
+	}
+
+	// Repeating on empty registry is a clean no-op without bumping revision.
+	rev := after.Revision
+	rec = doReq("DELETE", "/api/players", `{"all":true}`, true)
+	if rec.Code != 200 {
+		t.Fatalf("repeat delete all: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := m.Snapshot().Revision; got != rev {
+		t.Fatalf("empty delete-all bumped revision from %d to %d", rev, got)
+	}
+	var emptyResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &emptyResp); err != nil || emptyResp["changed"] != float64(0) {
+		t.Fatalf("unexpected empty delete-all response: %s", rec.Body.String())
 	}
 }
